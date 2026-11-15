@@ -1,0 +1,202 @@
+/*
+ * swaync rules shared by both themes. style-light.css / style-dark.css define
+ * the --sl-* tokens (copied from eww-light.scss / eww-dark.scss) and import
+ * this file, the same split as eww's _eww-common.scss. The aim is for
+ * notifications to look like the eww systray popups:
+ *
+ *   toast / panel    = .popup-card     ($cell-bg, 2px $popup-border, square)
+ *   notification     = grouped list    ($bg-secondary, 2px $divider, rounded)
+ *   buttons          = .full-button    ($bg-secondary, 2px $divider, rounded)
+ *   hover            = $row-hover
+ */
+
+* {
+    font-family: "Adwaita Sans", "Noto Sans", sans-serif;
+    font-size: 14px;
+}
+
+/* swaync's built-in stylesheet colours everything we don't restyle from
+   these variables, which default to white text on dark gray. It declares
+   them on :root, so redeclaring them on the notification and panel roots
+   wins by inheritance no matter which stylesheet loads last. */
+.notification-row,
+.control-center {
+    --cc-bg: var(--sl-cell-bg);
+    --noti-border-color: var(--sl-divider);
+    --noti-bg-darker: var(--sl-bg-secondary);
+    --noti-bg-hover: var(--sl-row-hover);
+    --noti-bg-focus: var(--sl-focus);
+    --noti-close-bg: transparent;
+    --noti-close-bg-hover: transparent;
+    --text-color: var(--sl-fg);
+    --text-color-disabled: var(--sl-fg-dim);
+    --border: 2px solid var(--sl-divider);
+    --border-radius: 6px;
+    --notification-shadow: none;
+    --font-size-summary: 14px;
+    --font-size-body: 14px;
+}
+
+/* ---- Surfaces ------------------------------------------------------------ */
+
+/* Notification panel: a systray popup card. */
+.control-center {
+    background: var(--sl-cell-bg);
+    color: var(--sl-fg);
+    border: 2px solid var(--sl-popup-border);
+    border-radius: 0;
+    padding: 6px;
+}
+.control-center .control-center-list {
+    background: transparent;
+}
+
+.notification-row {
+    outline: none;
+    margin: 0;
+    padding: 0;
+}
+.notification-row .notification-background {
+    padding: 4px 6px;
+}
+
+/* A notification inside the panel: a filled, outlined panel like the
+   systray device lists. */
+.notification-row .notification-background .notification {
+    background: var(--sl-bg-secondary);
+    color: var(--sl-fg);
+    border: 2px solid var(--sl-divider);
+    border-radius: 6px;
+    box-shadow: none;
+    padding: 0;
+}
+/* A toast on its own is the whole popup, so it takes the popup-card look. */
+.floating-notifications .notification-row .notification-background .notification {
+    background: var(--sl-cell-bg);
+    border: 2px solid var(--sl-popup-border);
+    border-radius: 0;
+    padding: 4px;
+}
+.notification-group.collapsed .notification-row .notification {
+    background: var(--sl-bg-secondary);
+}
+
+/* The clickable body of the notification. Hover inside a toast washes the
+   same $row-hover as a popup row; inside the panel too. */
+.notification-row .notification-background .notification .notification-default-action {
+    color: var(--sl-fg);
+    border-radius: 4px;
+    padding: 6px;
+}
+.notification-row .notification-background .notification .notification-default-action:hover,
+.control-center .control-center-list .notification .notification-default-action:hover,
+.control-center .control-center-list .notification .notification-action:hover {
+    background: var(--sl-row-hover);
+}
+
+/* ---- Text ---------------------------------------------------------------- */
+/* Selectors mirror swaync's deeply nested defaults so these win on
+   specificity. */
+.notification-row .notification-background .notification
+  .notification-default-action .notification-content .text-box .summary {
+    color: var(--sl-fg);
+    font-weight: bold;
+}
+.notification-row .notification-background .notification
+  .notification-default-action .notification-content .text-box .time {
+    color: var(--sl-fg-dim);
+    font-weight: normal;
+}
+.notification-row .notification-background .notification
+  .notification-default-action .notification-content .text-box .body {
+    color: var(--sl-fg);
+}
+
+.notification-group .notification-group-headers,
+.notification-group .notification-group-headers .notification-group-icon,
+.notification-group .notification-group-headers .notification-group-header {
+    color: var(--sl-fg);
+}
+
+/* ---- Buttons ------------------------------------------------------------- */
+/* All take the eww .full-button look: $bg-secondary fill, 2px $divider
+   outline, 4px radius ("square surfaces, round controls"). */
+.notification-row .notification-background .notification .notification-action > button,
+.notification-row .notification-background .notification .notification-default-action
+  .notification-content .inline-reply .inline-reply-button,
+.notification-group .notification-group-buttons button,
+.widget-title > button {
+    background: var(--sl-bg-secondary);
+    color: var(--sl-fg);
+    border: 2px solid var(--sl-divider);
+    border-radius: 4px;
+    box-shadow: none;
+    padding: 4px 8px;
+}
+.notification-row .notification-background .notification .notification-action > button:hover,
+.notification-row .notification-background .notification .notification-default-action
+  .notification-content .inline-reply .inline-reply-button:hover,
+.notification-group .notification-group-buttons button:hover,
+.widget-title > button:hover {
+    background: var(--sl-row-hover);
+}
+.notification-row .notification-background .notification .notification-default-action
+  .notification-content .inline-reply .inline-reply-button:disabled {
+    background: transparent;
+    color: var(--sl-fg-dim);
+    border-color: transparent;
+}
+/* Action buttons sit on the notification's own $bg-secondary, so give them
+   the card colour to stand out from it. */
+.notification-row .notification-background .notification .notification-action > button {
+    background: var(--sl-cell-bg);
+}
+
+.notification-row .notification-background .notification
+  .notification-default-action .notification-content .inline-reply .inline-reply-entry {
+    background: var(--sl-cell-bg);
+    color: var(--sl-fg);
+    caret-color: var(--sl-fg);
+    border: 2px solid var(--sl-divider);
+    border-radius: 4px;
+}
+
+/* Close (×): a quiet glyph, no chip; red on hover. */
+.close-button {
+    background: transparent;
+    color: var(--sl-fg-dim);
+    border: none;
+    box-shadow: none;
+    border-radius: 4px;
+}
+.close-button:hover {
+    background: transparent;
+    color: var(--sl-critical);
+}
+
+/* ---- Panel widgets ------------------------------------------------------- */
+
+.widget-title > label {
+    color: var(--sl-fg);
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.widget-dnd label {
+    color: var(--sl-fg);
+    font-size: 14px;
+}
+.widget-dnd switch {
+    background: var(--sl-bg-secondary);
+    border: 2px solid var(--sl-divider);
+    border-radius: 4px;
+}
+.widget-dnd switch:checked {
+    background: var(--sl-fg);
+}
+.widget-dnd switch slider {
+    background: var(--sl-cell-bg);
+    border: none;
+    box-shadow: none;
+    border-radius: 2px;
+}
