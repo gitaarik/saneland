@@ -141,9 +141,9 @@ fight_limit=3
 # again, for as long as we keep answering. The loop does not close through the
 # event stream; dispatching state 0 fires fullscreen>>0, which this branch
 # ignores. It closes through the CLIENT, and it cannot be won: the compositor
-# can't refuse the request (`suppressevent maximize` is not a windowrule field
-# in 0.56.2 — rejected under both the old `class:` and the new `match:` syntax,
-# with nothing replacing it) and the client never gets tired.
+# refuses the request only for a window a rule singles out at map time
+# (hyprland.lua's `dialog` and `nomax` rules: modal windows, and a second
+# window of a class), and the client never gets tired.
 #
 # So don't try to win it. Convert the first few requests, and if they keep
 # coming, yield: the window is left in Hyprland's native maximized state, which
@@ -595,8 +595,19 @@ geom_retry_delays=(0.15 0.35 0.7 1.2)
 # fixed-size dialog, min_size == max_size) still doesn't match after the last
 # attempt — that's the 1 that maximize_checked learns from. Waiting it out this
 # way is what keeps a slow-starting app from being mistaken for a fixed one.
+#
+# But every re-apply of a size the client refuses is another visible flicker
+# (Hyprland draws the window at the asked size until the client commits its
+# own again), and a fixed-size dialog refuses every one: four of them, over
+# 2.4s. So a window found back at EXACTLY the size it had before we asked is
+# not re-asked straight away, only looked at again — and still there at that
+# next look means it refused, and we stop. A client still sizing itself shows
+# some other size, or ours: hyprctl reports the asked size until the client
+# commits a buffer, so a stalled client reads as having taken it.
 apply_and_settle() {
-    local addr=$1 w=$2 h=$3 x=$4 y=$5 d cw ch dw dh
+    local addr=$1 w=$2 h=$3 x=$4 y=$5 d cw ch dw dh own_w own_h reverted=0
+    read -r own_w own_h < <(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
+        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1])"')
     hypr_apply_geom "$addr" "$w" "$h" "$x" "$y" || return 1
     for d in "${geom_retry_delays[@]}"; do
         sleep "$d"
@@ -605,6 +616,12 @@ apply_and_settle() {
         [[ -z ${cw:-} || $cw == null ]] && return 0      # closed again already
         dw=$(( cw - w )); dh=$(( ch - h ))
         (( ${dw#-} <= geom_tolerance && ${dh#-} <= geom_tolerance )) && return 0
+        if [[ $cw == "${own_w:-}" && $ch == "${own_h:-}" ]]; then
+            (( reverted )) && return 1
+            reverted=1
+            continue
+        fi
+        reverted=0
         hypr_apply_geom "$addr" "$w" "$h" "$x" "$y"
     done
     return 1
@@ -726,9 +743,28 @@ apply_saved_geometry() {
     # here would send an `always` class on to maximize_checked and blow away the
     # remembered size we just restored. A window that refused it outright is a
     # dialog wearing the main window's class, and refused_main_size puts it back.
-    apply_and_settle "$addr" "$w" "$h" "$(( WORK_X + x ))" "$(( WORK_Y + y ))" \
-        || refused_main_size "$addr" "$w" "$h"
+    #
+    # Outside a `multi` class the window that refused IS the class's only
+    # window, so what it kept is the size to remember: a fixed-size window
+    # whose entry says otherwise (hyprland-dialog came back 550x160 against its
+    # own 550x143) would otherwise argue — and flicker — on every single open.
+    # Remembered, the window.open hook in hyprland.lua opens the next one at
+    # that size and there is nothing left to argue about.
+    if ! apply_and_settle "$addr" "$w" "$h" "$(( WORK_X + x ))" "$(( WORK_Y + y ))"; then
+        refused_main_size "$addr" "$w" "$h"
+        hypr_class_is_multi "$class" || remember_current "$class" "$addr"
+    fi
     return 0
+}
+
+# Save a window's geometry as it is right now, under its class.
+remember_current() {
+    local class=$1 addr=$2 geom
+    geom=$(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
+        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"')
+    [[ -n $geom ]] || return 0
+    # shellcheck disable=SC2086  # five numbers, split on purpose
+    hypr_save_geometry "$class" $geom
 }
 
 # Maximize, then check that it actually took.
