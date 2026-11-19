@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 #
 # Toggle the active window between "maximized" (work-area-sized) and its
-# previous size+position. Saves the pre-maximize geometry to a state file
-# keyed by address so each window remembers its own restore size.
+# previous size+position. Saves the pre-maximize geometry with
+# hypr_save_unmax, keyed by address so each window remembers its own restore
+# size.
 #
 # Bound to mod+m.
 
 set -uo pipefail
 source "${HOME}/.local/bin/hypr-window-lib.sh"
-
-state_file=/tmp/hypr-window-prev-size.${UID}
-touch "$state_file"
 
 target=$(hyprctl -j activewindow | jq -r '.address // ""')
 [[ -z $target || $target = "null" ]] && exit 0
@@ -38,16 +36,12 @@ is_max() {
 if is_max; then
     # Restore from saved state (if any). hypr_apply_geom restores the
     # border too (always 2 here — the saved size is sub-work-area).
-    saved=$(awk -v t="$target" -F'\t' '$1 == t { print; exit }' "$state_file")
-    if [[ -n $saved ]]; then
-        IFS=$'\t' read -r _ sx sy sw sh <<<"$saved"
+    # The entry is dropped on the way — next mod+m re-saves current size.
+    if read -r sx sy sw sh < <(hypr_take_unmax "$target"); then
         hypr_apply_geom "$target" "$sw" "$sh" "$sx" "$sy"
-        # Remove the saved entry — next mod+m re-saves current size.
-        sed -i "/^${target}\t/d" "$state_file"
     fi
 else
     # Save current size+position, then maximize.
-    sed -i "/^${target}\t/d" "$state_file"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$target" "$cur_x" "$cur_y" "$cur_w" "$cur_h" >> "$state_file"
+    hypr_save_unmax "$target" "$cur_x" "$cur_y" "$cur_w" "$cur_h"
     hypr_set_max "$target"
 fi

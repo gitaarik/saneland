@@ -39,8 +39,10 @@
 #     client-side-decoration maximize button -> set_maximized), reroute it
 #     to the same stateless work-area maximize mod+m uses, so app-maximize
 #     and mod+m look and behave identically instead of being two separate
-#     actions. Real fullscreen (mod+Shift+m, or an app's own F11) is left
-#     untouched.
+#     actions. That includes toggling: asked again while already maximized
+#     (double-clicking the app's titlebar a second time), the window is
+#     restored instead. Real fullscreen (mod+Shift+m, or an app's own F11) is
+#     left untouched.
 #
 #   - On move to another screen: a window that was filling — or snapped to
 #     a half or quarter of, or a centered column of — the screen it came from
@@ -129,6 +131,11 @@ mkdir -p "$grace_dir" "$fight_dir"
 fight_window_secs=10
 fight_limit=3
 
+# A maximize request this soon after we answered the last one is the client
+# re-asserting, not you double-clicking again. See adopt_native_max.
+reassert_ms=250
+now_ms() { local t=${EPOCHREALTIME/[.,]/}; printf '%s\n' "${t:0:-3}"; }
+
 # May we still convert this window's self-maximize, or is it fighting us?
 #
 #   fight_ok ADDRESS   -> 0 convert it, 1 leave the window alone
@@ -180,7 +187,14 @@ fight_ok() {
 
 # Swap a client's own maximize for the stateless work-area one (== mod+m).
 #
-#   adopt_native_max ADDRESS
+#   adopt_native_max ADDRESS [toggle]
+#
+# With `toggle` (the fullscreen branch: you asked, from the app's titlebar), a
+# window that was ALREADY maximized is restored instead, as a second mod+m
+# would. The stateless maximize tells the client it is not maximized, so its
+# titlebar double-click and maximize button only ever ask to maximize — this is
+# the only way they can take a window back down. Without it (the openwindow
+# branch, where the request is the app's own doing) a maximize stays a maximize.
 #
 # Hyprland's native maximize is a fullscreen mode, and a fullscreen window
 # breaks the stacking everything else here relies on: `alterzorder top` marks
@@ -193,7 +207,7 @@ fight_ok() {
 # nothing would ever convert them (seen as a new kitty that got stuck behind
 # Telegram).
 adopt_native_max() {
-    local addr=$1
+    local addr=$1 toggle=${2:-}
     # eFullscreenMode: 0 none, 1 maximized, 2 fullscreen. Check both
     # the client-requested and effective fields so the app maximize
     # is caught however Hyprland records it — but never touch a real
@@ -208,40 +222,105 @@ adopt_native_max() {
 
     # ...and don't fight the client either. A window that keeps
     # asking to be maximized gets to stay maximized; see fight_ok.
+    #
+    # A client re-asserts within milliseconds of being told no; you
+    # double-click again at the earliest a few hundred ms after seeing
+    # the window change. So in toggle mode a request arriving within
+    # reassert_ms of the moment we FINISHED the last conversion (the
+    # client only hears its answer then) is the client: it doesn't
+    # toggle (restoring would only start the argument over) and it
+    # counts towards fight_ok. A later one is you, and starts the count
+    # afresh, or maximizing and restoring a few times in a row would trip
+    # the limit and strand the window natively maximized. Milliseconds,
+    # not EPOCHSECONDS: whole seconds made "within a second" mean up to
+    # two, which swallowed a quick second double-click.
+    if [[ -n $toggle ]]; then
+        local done_ms=0
+        [[ -f $fight_dir/$addr.done ]] && read -r done_ms < "$fight_dir/$addr.done"
+        [[ $done_ms =~ ^[0-9]+$ ]] || done_ms=0
+        if (( $(now_ms) - done_ms <= reassert_ms )); then
+            toggle=
+        else
+            rm -f "$fight_dir/$addr"
+        fi
+    fi
     fight_ok "$addr" || return 0
 
     # Drop the native maximize state, then give the window the
     # custom, stateless work-area maximize + stripped chrome
     # (== mod+m). Dispatching state 0 fires fullscreen>>0, which
     # the fullscreen branch ignores, so we never answer our own event.
-    hyprctl dispatch "hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = \"address:$addr\" })" >/dev/null
-    sleep 0.05
-
-    # Only WRITE a geometry that isn't already there. Hyprland's
-    # native maximize is the work area too, so a window arriving
-    # here is usually wearing the exact rectangle we would apply —
-    # and re-applying it is not free. Every resize/move here races
-    # Hyprland's own restore-after-unmaximize over the same numbers,
-    # and the two do not agree on whether the box includes the
-    # hyprbars title bar. One round of that is invisible; a client
-    # that re-asserts maximize several times a second turns it into
-    # a drift that accumulates instead of cancelling, and the window
-    # walks off the screen. The chrome is idempotent, so it is
-    # applied either way — it is the part that actually differs from
-    # what the native maximize leaves behind.
     #
-    # This does NOT stop the argument, because the client's request
-    # genuinely changed the state each time and there is nothing to
-    # be idempotent ABOUT. Not writing pixels only makes the
-    # argument harmless to look at. fight_ok is what ends it.
-    read -r cw ch < <(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1])"')
-    if [[ -n ${cw:-} && $cw != null ]] && hypr_work_area_for "$addr" \
-        && hypr_fills_work_area "$cw" "$ch"; then
-        hyprctl --batch "$(hypr_chrome "$addr" max)" >/dev/null
+    # Dropping the state puts the window straight back in the rectangle
+    # it had before the request, synchronously, so reading it right after
+    # says what it was BEFORE: work-area-sized only if it was already
+    # maximized (Hyprland's own maximize leaves room for the hyprbars
+    # title bar and never matches). That answers the toggle, and is the
+    # geometry a later restore goes back to.
+    #
+    # All of it — drop, read, decide, apply — runs as ONE Lua chunk
+    # inside Hyprland, so no frame is drawn in between. Done as separate
+    # hyprctl calls it took long enough that a window maximized from a
+    # smaller size visibly went max (native), back to its old size, and
+    # max again (ours). The three possible outcomes are built here as
+    # Lua beforehand, from the same hypr_geom/hypr_chrome clauses every
+    # other script uses; Lua only picks one.
+    #
+    # The `chrome` outcome only WRITES the chrome, not a geometry: a
+    # window that was already maximized is wearing the rectangle we would
+    # apply, and re-applying it is not free. Every resize/move here races
+    # Hyprland's own restore-after-unmaximize over the same numbers, and
+    # a client that re-asserts maximize several times a second turns that
+    # into a drift that walks the window off the screen. Not writing
+    # pixels only makes the argument harmless to look at; fight_ok is
+    # what ends it.
+    hypr_work_area_for "$addr" || return 0
+    local rx ry rw rh rect out result cx cy cw ch
+    # Same restore as mod+m. A window maximized as it opened has nothing
+    # to go back to: give it mod+c's 60% instead of leaving the
+    # double-click doing nothing.
+    if rect=$(hypr_peek_unmax "$addr"); then
+        read -r rx ry rw rh <<<"$rect"
     else
-        hypr_set_max "$addr"
+        rw=$(( WORK_W * 60 / 100 )) rh=$(( WORK_H * 60 / 100 ))
+        rx=$(( WORK_X + (WORK_W - rw) / 2 )) ry=$(( WORK_Y + (WORK_H - rh) / 2 ))
     fi
+    local restore_mode=normal
+    hypr_fills_work_area "$rw" "$rh" && restore_mode=max
+
+    out=$(mktemp "$fight_dir/$addr.lua.XXXXXX")
+    hyprctl eval "
+        local A, out = '$addr', '$out'
+        hl.dispatch(hl.dsp.window.fullscreen_state({ internal = 0, client = 0, window = 'address:' .. A }))
+        local w
+        for _, o in ipairs(hl.get_windows()) do
+            if o.address == A then w = o end
+        end
+        local f = io.open(out, 'w')
+        if not w then f:close() return end
+        local r
+        if math.abs(w.size.x - $WORK_W) <= 3 and math.abs(w.size.y - $WORK_H) <= 3 then
+            r = '$toggle' ~= '' and 'restore' or 'chrome'
+        else
+            r = 'max'
+        end
+        f:write(r, ' ', w.at.x, ' ', w.at.y, ' ', w.size.x, ' ', w.size.y, '\\n')
+        f:close()
+        if r == 'restore' then
+            $(hypr_lua "$(hypr_geom "$addr" "$rw" "$rh" "$rx" "$ry") ; $(hypr_chrome "$addr" "$restore_mode")")
+        elseif r == 'chrome' then
+            $(hypr_lua "$(hypr_chrome "$addr" max)")
+        else
+            $(hypr_lua "$(hypr_geom "$addr" "$WORK_W" "$WORK_H" "$WORK_X" "$WORK_Y") ; $(hypr_chrome "$addr" max)")
+        end
+    " >/dev/null
+    read -r result cx cy cw ch < "$out"
+    rm -f "$out"
+    case ${result:-} in
+        restore) hypr_take_unmax "$addr" >/dev/null ;;
+        max)     hypr_save_unmax "$addr" "$cx" "$cy" "$cw" "$ch" ;;
+    esac
+    now_ms > "$fight_dir/$addr.done"
 }
 
 # Touched by the monitoradded/monitorremoved handler. Unplug an output and
@@ -1092,7 +1171,7 @@ while IFS= read -r line <&3; do
                 # It converts one itself when it lets go of the window.
                 [[ -e $grace_dir/$addr ]] && exit 0
 
-                adopt_native_max "$addr"
+                adopt_native_max "$addr" toggle
             ) &
             ;;
 
@@ -1150,7 +1229,7 @@ while IFS= read -r line <&3; do
             # Both are keyed by address and Hyprland reuses addresses, so they
             # go the moment the window does — before any of the `continue`s
             # below can skip past it.
-            rm -f "$grace_dir/$addr_full" "$fight_dir/$addr_full"
+            rm -f "$grace_dir/$addr_full" "$fight_dir/$addr_full" "$fight_dir/$addr_full.done"
 
             # Try a live query first — closewindow often fires before
             # Hyprland drops the window from its client list, giving us

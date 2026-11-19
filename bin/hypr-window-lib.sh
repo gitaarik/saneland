@@ -248,6 +248,18 @@ hypr_geom() {
     printf 'dispatch hl.dsp.window.move({ x = %s, y = %s, window = "address:%s" })' "$4" "$5" "$1"
 }
 
+# hypr_lua CLAUSES — the same clauses as Lua statements, one hl.dispatch() per
+# line, for splicing into a `hyprctl eval` chunk that has to decide and act in
+# one go (no frame drawn in between).
+hypr_lua() {
+    local c
+    local -a clauses
+    mapfile -t clauses < <(printf '%s\n' "$1" | sed 's/ ; /\n/g')
+    for c in "${clauses[@]}"; do
+        printf 'hl.dispatch(%s)\n' "${c#dispatch }"
+    done
+}
+
 # Maximize a window: fill ITS OWN monitor's work area and give it the
 # borderless, square-cornered "max" chrome. This is what mod+m's maximize
 # and the new-window fallback both want.
@@ -376,6 +388,40 @@ hypr_apply_geom() {
     local mode=normal
     hypr_fills_work_area "$w" "$h" && mode=max
     hyprctl --batch "$(hypr_geom "$addr" "$w" "$h" "$x" "$y") ; $(hypr_chrome "$addr" "$mode")" >/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Restore-from-maximize memory
+# ---------------------------------------------------------------------------
+# What a maximized window goes back to: its size+position from right before it
+# was maximized, one `ADDRESS<TAB>X<TAB>Y<TAB>W<TAB>H` line per window. Shared by
+# every toggle — mod+m, the hyprbars double-click and button, and an app's own
+# titlebar double-click (hypr-max-on-open) — so whichever one maximized a
+# window, any other can take it back down.
+HYPR_PREV_SIZE_FILE=/tmp/hypr-window-prev-size.${UID}
+
+# hypr_save_unmax ADDR X Y W H — remember ADDR's pre-maximize geometry.
+hypr_save_unmax() {
+    touch "$HYPR_PREV_SIZE_FILE"
+    sed -i "/^${1}\t/d" "$HYPR_PREV_SIZE_FILE"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$HYPR_PREV_SIZE_FILE"
+}
+
+# hypr_peek_unmax ADDR — print ADDR's remembered `X Y W H`. Returns 1 if nothing
+# was remembered (a window maximized as it opened).
+hypr_peek_unmax() {
+    local saved
+    [[ -f $HYPR_PREV_SIZE_FILE ]] || return 1
+    saved=$(awk -v t="$1" -F'\t' '$1 == t { print $2, $3, $4, $5; exit }' "$HYPR_PREV_SIZE_FILE")
+    [[ -n $saved ]] || return 1
+    printf '%s\n' "$saved"
+}
+
+# hypr_take_unmax ADDR — hypr_peek_unmax, then forget it, so the next maximize
+# saves afresh.
+hypr_take_unmax() {
+    hypr_peek_unmax "$1" || return 1
+    sed -i "/^${1}\t/d" "$HYPR_PREV_SIZE_FILE"
 }
 
 # ---------------------------------------------------------------------------
