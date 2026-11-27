@@ -782,6 +782,40 @@ bind(mod .. ", k", exec(bin .. "hypr-focus-dir u"))
 -- know which way the other screen is. Sits above mod+Tab on purpose. Inert on a
 -- single screen.
 bind(mod .. ", grave", hl.dsp.focus({ monitor = "+1" }))
+-- The mouse twin of mod+grave: a left click on another screen's empty desktop
+-- or on its bar moves keyboard focus there, so the next mod+1 switches THAT
+-- screen's workspace. Clicking a window already did this (focusing a window
+-- moves the focused monitor, see mouse_move_focuses_monitor); the desktop and
+-- the bar are not windows, so with follow_mouse = 2 nothing took focus.
+--
+-- The press alone gets halfway: Hyprland marks the clicked screen as the
+-- focused monitor, but keyboard focus stays on the window over on the other
+-- screen, and hypr-workspace (like every key bind) follows that window. So
+-- whenever the focused window is not on the clicked screen, focus is bounced
+-- through the window's screen and back: focusing the clicked screen directly
+-- would hit focusmonitor's already-focused early return (see hypr-focus-dir),
+-- and the round trip is what lands on that screen with its last-used window,
+-- or with no window at all when it is empty.
+--
+-- On RELEASE, after the press has done its own focusing: a click on a window
+-- over there has by then focused it, and so has a window dragged across, so
+-- both fall out at the first guard. non_consuming, so the click still reaches
+-- the bar and the desktop, and it shares the button with the popup-dismiss
+-- bind above.
+bind(", mouse:272", function()
+    local target = hl.get_monitor_at_cursor()
+    if not target then return end
+    local win = hl.get_active_window()
+    local from = win and win.monitor
+    if from then
+        if from.name == target.name then return end
+        hl.dispatch(hl.dsp.focus({ monitor = from.name }))
+    else
+        local active = hl.get_active_monitor()
+        if active and active.name == target.name then return end
+    end
+    hl.dispatch(hl.dsp.focus({ monitor = target.name }))
+end, { release = true, non_consuming = true })
 bind(mod .. ", Tab",       exec(bin .. "hypr-cycle-maximize"))      -- cycle next, re-apply maximize
 bind(mod .. " SHIFT, Tab", exec(bin .. "hypr-cycle-maximize prev"))
 -- Snap active window to a half of the work area (Mod+Ctrl+h/j/k/l).
