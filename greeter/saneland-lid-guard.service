@@ -1,0 +1,13 @@
+# saneland — installed to /etc/systemd/system by greeter/install.sh.
+# What it does and why logind can't do it alone: see /etc/greetd/saneland-lid-guard.
+[Unit]
+Description=saneland: no lid-close suspend while an external display is attached
+After=systemd-logind.service
+
+[Service]
+ExecStart=/etc/greetd/saneland-lid-guard
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

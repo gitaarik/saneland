@@ -210,6 +210,16 @@ home. Re-run the script after changing any of them. It picks the internal
 panel as the login screen by default; `--monitor DP-1` overrides that, and
 `--uninstall` restores the greeter you had before.
 
+The lid works at the login screen the way it does in the session: shut, with
+another screen attached, the laptop panel is switched off and the login form
+moves to a screen you can see; open it and the form comes back. The script
+also installs `saneland-lid-guard.service`, which stops a shut lid from
+suspending the laptop while an external display is attached. logind only
+counts a display a compositor is driving right now as "docked", and at logout
+and login there is a second or two with no compositor — long enough that a
+docked, lid-shut laptop used to fall asleep instead of showing the login
+screen (`greeter/lid-guard.sh` has the details).
+
 If the login box comes out bigger than you'd like, the knob is the scale, not
 the font: ReGreet's box is a fixed number of logical pixels wide, so a smaller
 `font_name` only shrinks the text inside it. Set `v.greeter_scale` in

@@ -5,7 +5,8 @@
 # This is the ONE part of saneland that touches the system outside your home
 # directory, which is why it's opt-in and separate from the top-level
 # install.sh. It writes to /etc/greetd, /usr/share/backgrounds and
-# /var/lib/greetd, and it needs root.
+# /var/lib/greetd, adds one systemd service (saneland-lid-guard, see
+# lid-guard.sh), and it needs root.
 #
 # What it's for: the stock `cage -s -- regreet` greeter spans every connected
 # monitor as one surface, so the login box lands on the seam between screens.
@@ -33,6 +34,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 SRC="$REPO/greeter"
 ETC=/etc/greetd
 BACKGROUNDS=/usr/share/backgrounds
+UNIT=/etc/systemd/system/saneland-lid-guard.service
 STAMP=$(date +%Y%m%d-%H%M%S)
 
 MONITOR=""; SCALE=""; WALLPAPER=""; DRY=0; UNINSTALL=0
@@ -91,6 +93,12 @@ if [[ $UNINSTALL == 1 ]]; then
   back_up "$ETC/config.toml"
   run cp -a "$ETC/config.toml.saneland-orig" "$ETC/config.toml"
   did "restored $ETC/config.toml"
+  if [[ -e $UNIT ]]; then
+    run systemctl disable --now saneland-lid-guard.service
+    run rm -f "$UNIT"
+    run systemctl daemon-reload
+    did "removed saneland-lid-guard.service"
+  fi
   say ""
   say "Left in place (harmless — delete if you like): $ETC/hyprland.lua,"
   say "$ETC/machine.lua, $ETC/hyprpaper.conf, $ETC/saneland-greeter*,"
@@ -246,7 +254,9 @@ fi
 # Both are Lua, so a line is `kb_layout = "us",` with maybe a `--` comment.
 hdr "Keyboard"
 KB=""
-for f in "$USER_HOME/.config/hypr/hyprland.lua" "$LOCAL_LUA"; do
+# The base config is split into modules (lua/settings.lua holds the input
+# block), so those are read too.
+for f in "$USER_HOME/.config/hypr/hyprland.lua" "$USER_HOME"/.config/hypr/lua/*.lua "$LOCAL_LUA"; do
   [[ -r $f ]] || continue
   while IFS= read -r line; do
     line=${line%%--*}                                  # strip trailing comment
@@ -344,6 +354,13 @@ back_up "$ETC/hyprpaper.conf"
 run install -m 644 "$SRC/hyprpaper.conf" "$ETC/hyprpaper.conf"
 did "write $ETC/hyprpaper.conf"
 
+# The session's lid handling, shared rather than rewritten: lid shut with
+# another screen attached switches the laptop panel off, and the login window
+# moves to a screen that is on. A copy, like everything else here — the greeter
+# user can't read your home — so re-run after changing it.
+run install -m 644 "$REPO/config/hypr/lua/lid.lua" "$ETC/lid.lua"
+did "write $ETC/lid.lua"
+
 run install -m 755 "$SRC/greeter.sh"   "$ETC/saneland-greeter"
 did "write $ETC/saneland-greeter"
 run install -m 755 "$SRC/wallpaper.sh" "$ETC/saneland-greeter-wallpaper"
@@ -377,6 +394,20 @@ if getent group input >/dev/null && ! id -nG "$GREETER_USER" | grep -qw input; t
   run gpasswd -a "$GREETER_USER" input
   did "ok    added $GREETER_USER to the 'input' group"
 fi
+
+# --- lid guard -------------------------------------------------------------
+# Keeps a docked laptop with its lid shut awake across logout and login, the
+# two moments when no compositor is driving the external screen and logind
+# takes that for "not docked". See lid-guard.sh. Takes effect at once, and it
+# is the one piece here that does: everything else waits for the next greeter.
+run install -m 755 "$SRC/lid-guard.sh" "$ETC/saneland-lid-guard"
+did "write $ETC/saneland-lid-guard"
+run install -m 644 "$SRC/saneland-lid-guard.service" "$UNIT"
+did "write $UNIT"
+run systemctl daemon-reload
+run systemctl enable saneland-lid-guard.service
+run systemctl restart saneland-lid-guard.service
+did "ok    saneland-lid-guard.service enabled and running"
 
 # --- point greetd at it ----------------------------------------------------
 # The original is kept verbatim for --uninstall, written once so re-running
@@ -439,7 +470,10 @@ To apply it:
 
   sudo systemctl restart greetd     # ENDS YOUR SESSION — save your work first
 
-Nothing changes until you do that (or reboot), so you can back out now with:
+The login screen doesn't change until you do that (or reboot). One part is
+live already: saneland-lid-guard.service, which stops a shut lid from
+suspending the laptop while an external display is attached. Back out of
+both with:
 
   sudo $SRC/install.sh --uninstall
 

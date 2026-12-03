@@ -30,7 +30,8 @@ hl.on("hyprland.start", function()
     -- LC_TIME in) if none is running. Still one starter, so no `eww daemon`/`eww
     -- open` race: the two-line form could let `eww open` beat the daemon's socket
     -- bind and spawn a second daemon (→ duplicate bars).
-    hl.exec_cmd("~/.config/eww/scripts/eww-bars.sh --watch")
+    -- stderr is kept: when the bars go missing, this log is the only witness.
+    hl.exec_cmd('~/.config/eww/scripts/eww-bars.sh --watch 2>>"${XDG_RUNTIME_DIR:-/tmp}/eww-bars.log"')
     -- swaync is deliberately NOT started here. The packaged swaync.service is
     -- D-Bus-activated on org.freedesktop.Notifications, so an autostart line makes
     -- two starters race for one daemon. swaync claims its single-instance name

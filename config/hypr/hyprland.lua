@@ -112,10 +112,38 @@ end
 -- on means re-issuing its full rule, which only the config ever knew.
 -- lid_sync's own runtime rules go through ctx.set_monitor, past the recording, so
 -- the panel's disable never becomes the rule it is restored from.
+--
+-- While the lid is SHUT, a rule for the laptop panel is remembered but not
+-- applied (ctx.held_rules), and lua/lid.lua decides what becomes of it. Applying
+-- it and letting lid.lua take it back a moment later is what every config load
+-- used to do — and hypr-plugins-load reloads the config twice during startup.
+-- Docked with the lid shut that switched the panel on and off again twice, and
+-- an output vanishing kills any Wayland client that is mid-handshake with it:
+-- logging in that way lost the eww daemon, hyprsunset, Xwayland and the GTK
+-- portal. A rule that is never applied has nothing to take back.
+local function lid_shut()
+    for _, dev in ipairs({ "LID0", "LID", "LID1" }) do
+        local f = io.open("/proc/acpi/button/lid/" .. dev .. "/state", "r")
+        if f then
+            local state = f:read("a") or ""
+            f:close()
+            return state:match("closed") ~= nil
+        end
+    end
+    return false
+end
+local function is_panel(output)
+    return output:match("^eDP") or output:match("^LVDS") or output:match("^DSI")
+end
 ctx.monitor_rules = {}
+ctx.held_rules = {}
 ctx.set_monitor = hl.monitor
 hl.monitor = function(spec)
     ctx.monitor_rules[#ctx.monitor_rules + 1] = spec
+    if is_panel(spec.output or "") and lid_shut() then
+        ctx.held_rules[#ctx.held_rules + 1] = spec
+        return
+    end
     return ctx.set_monitor(spec)
 end
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
