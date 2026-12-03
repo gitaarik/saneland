@@ -52,6 +52,12 @@
     color: $fg;
     @include cell-active;
 }
+// Same tag, but on a screen that doesn't have keyboard focus: the hover-strength
+// wash, so the focused screen is the one with the full highlight. Never applies
+// on a single screen (it's always focused).
+.tag.active.other-screen {
+    @include cell-hover;
+}
 
 .taskbar {
     padding: 0;

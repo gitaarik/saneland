@@ -12,6 +12,7 @@
 #       "eDP-1": {
 #         "offset": 0,
 #         "active": 1,                       // global active ws on this monitor
+#         "focused": true,                   // this screen has keyboard focus
 #         "tag_focused": [true,false,...],   // 12 elems: local tag k -> off+k == active
 #         "tag_visible": [true,false,...],   // 12 elems: off+k populated, or == active
 #         "windows": [ {"id","title","app_id","icon","focused","on_tag"} ]
@@ -106,6 +107,7 @@ emit() {
                     value: {
                       offset: $off,
                       active: $act,
+                      focused: $m.focused,
                       tag_focused: ([range(1; 13)] | map(($off + .) == $act)),
                       tag_visible: ([range(1; 13)] | map(
                           ($off + .) as $g | ($g == $act) or ($populated | any(. == $g)))),

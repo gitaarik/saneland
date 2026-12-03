@@ -2,10 +2,12 @@
 ;; (hypr.monitors[mon], resolved in the bar widget). A tag is hidden when its
 ;; workspace is empty and not focused. Local tag n maps to the global workspace
 ;; `m.offset + n`, so clicks target this screen's own block (laptop 1-12,
-;; external 13-24).
+;; external 13-24). The active tag of a screen WITHOUT keyboard focus gets
+;; `other-screen`, a fainter fill, so after mod+grave onto an empty screen the
+;; bar still shows where you landed.
 (defwidget tag [n m]
   (button :visible {m.tag_visible[n - 1]}
-          :class {(m.tag_focused[n - 1] ? "tag active" : "tag")
+          :class {(m.tag_focused[n - 1] ? (m.focused ? "tag active" : "tag active other-screen") : "tag")
                   + (scroll-switching == "true" ? " no-hover" : "")}
           :onclick "hyprctl dispatch 'hl.dsp.focus({ workspace = ${m.offset + n} })'"
           :onrightclick "hyprctl dispatch 'hl.dsp.window.move({ workspace = ${m.offset + n} })'"
