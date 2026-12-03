@@ -59,12 +59,13 @@ while IFS= read -r other; do
 done < <(eww active-windows 2>/dev/null | cut -d: -f1 | grep -- '-popup$' | grep -vx 'start-apps-popup')
 
 # Open the popup on the monitor the cursor is on, so clicking any screen's bar
-# pops up on THAT screen. eww's --screen is a GDK monitor index = the monitor's
-# position when Hyprland's outputs are sorted by id (matches GDK's order). We
-# find the cursor's monitor by its logical bounds: .x/.y are already logical,
-# .width/.height are physical so divide by .scale. Falls back to 0 on any
-# failure — which is also the only valid index on a single monitor, so this is
-# a no-op there and needs no guarding.
+# pops up on THAT screen. eww's --screen is a GDK monitor index: the monitor's
+# line in screen-order.sh, which is NOT Hyprland id order once a monitor has
+# been re-enabled (see that script). We find the cursor's monitor by its
+# logical bounds: .x/.y are already logical, .width/.height are physical so
+# divide by .scale. Falls back to 0 on any failure — which is also the only
+# valid index on a single monitor, so this is a no-op there and needs no
+# guarding.
 read -r _cx _cy <<< "$(hyprctl cursorpos 2>/dev/null | tr -d ',')"
 screen=$(hyprctl monitors -j | python3 -c '
 import json, sys
@@ -72,12 +73,13 @@ try:
     cx, cy = int(sys.argv[1]), int(sys.argv[2])
 except (IndexError, ValueError):
     print(0); sys.exit(0)
-for idx, m in enumerate(sorted(json.load(sys.stdin), key=lambda m: m["id"])):
+order = sys.argv[3].split()
+for m in json.load(sys.stdin):
     w, h = m["width"] / m["scale"], m["height"] / m["scale"]
     if m["x"] <= cx < m["x"] + w and m["y"] <= cy < m["y"] + h:
-        print(idx); sys.exit(0)
+        print(order.index(m["name"]) if m["name"] in order else 0); sys.exit(0)
 print(0)
-' "$_cx" "$_cy" 2>/dev/null)
+' "$_cx" "$_cy" "$("$HOME/.config/eww/scripts/screen-order.sh" | tr '\n' ' ')" 2>/dev/null)
 screen=${screen:-0}
 
 # --no-daemonize: if the daemon can't be reached, fail — do NOT let eww fork a

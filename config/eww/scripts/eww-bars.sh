@@ -19,12 +19,15 @@
 # Each bar is opened with a distinct `--id bar-<index>` so the instances don't
 # collide, and `--arg mon=<connector>` so it renders only ITS screen's tags +
 # windows (the `(bar)` widget reads hypr.monitors[mon]). The name for index i is
-# the i-th monitor sorted by Hyprland id — matching the GDK --screen order and
-# hypr-state.sh's per-monitor keys. An index can come to mean a DIFFERENT
+# line i of screen-order.sh: the monitors in GDK's own order, which is NOT
+# Hyprland id order once a monitor has been disabled and re-enabled (the lid
+# does that to eDP-1) — see that script. An index can come to mean a DIFFERENT
 # monitor after a hot-unplug, so which connector each bar was opened with is
 # tracked too — see bars_state.
 
 set -uo pipefail
+
+scripts=$(dirname "$(readlink -f "$0")")
 
 # The daemon is started by ensure_daemon below and inherits this env.
 # GtkCalendar reads first-day-of-week from LC_TIME; en_GB gives a Monday-first
@@ -176,9 +179,9 @@ save_state() {
 sync_bars_once() {
   local n i idx w open names failed=0
   ensure_daemon || return 1     # a daemon that won't come up is worth a retry
-  # Connector names sorted by Hyprland id; index i (the GDK --screen index) is
-  # the i-th of these. The COUNT drives coverage; the NAME is passed to the bar.
-  mapfile -t names < <(hyprctl monitors -j | jq -r 'sort_by(.id) | .[].name')
+  # Connector names in GDK order; index i (the GDK --screen index) is the i-th
+  # of these. The COUNT drives coverage; the NAME is passed to the bar.
+  mapfile -t names < <("$scripts/screen-order.sh")
   n=${#names[@]}
   # Explicitly SUCCESS: no monitors means nothing to open, and returning the
   # failed test's status instead would tell sync_bars the daemon is wedged and
@@ -243,6 +246,10 @@ sync_bars() {
   sync_bars_once
 }
 
+# Start recording the order outputs arrive in BEFORE the first sync, so that
+# sync already uses it (and keeps a record a restarted watcher inherits).
+[[ ${1:-} == --watch ]] && "$scripts/screen-order.sh" init
+
 sync_bars
 
 # Re-open bars that went missing WITHOUT a monitor event.
@@ -304,8 +311,12 @@ if [[ ${1:-} == --watch ]]; then
   last_heal=$SECONDS
   while :; do
     if IFS= read -r -t "$heal_every" line <&3; then
+      # The v1 events only: each change also arrives as monitoraddedv2 /
+      # monitorremovedv2, and matching both synced every hotplug twice.
       case "$line" in
-        monitoradded*|monitorremoved*)
+        monitoradded\>\>*|monitorremoved\>\>*)
+          ev=${line%%>>*}
+          "$scripts/screen-order.sh" "${ev#monitor}" "${line#*>>}"
           sleep 0.5
           sync_bars
           last_heal=$SECONDS
