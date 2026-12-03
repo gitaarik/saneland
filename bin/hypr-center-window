@@ -23,8 +23,7 @@ source "${HOME}/.local/bin/hypr-window-lib.sh"
 
 pct=${1:-60}
 
-target=$(hyprctl -j activewindow | jq -r '.address')
-[[ -z $target || $target = "null" ]] && exit 0
+target=$(hypr_active_addr) || exit 0
 
 # Center within the window's OWN monitor (see hypr_work_area's focused-monitor
 # caveat). The position is computed explicitly rather than via the
@@ -37,9 +36,4 @@ if [[ $pct == tall ]]; then
     exit
 fi
 
-new_w=$(( WORK_W * pct / 100 ))
-new_h=$(( WORK_H * pct / 100 ))
-new_x=$(( WORK_X + (WORK_W - new_w) / 2 ))
-new_y=$(( WORK_Y + (WORK_H - new_h) / 2 ))
-
-hyprctl --batch "$(hypr_geom "$target" "$new_w" "$new_h" "$new_x" "$new_y") ; $(hypr_chrome "$target" normal)" >/dev/null
+hypr_center "$target" $(( WORK_W * pct / 100 )) $(( WORK_H * pct / 100 )) normal

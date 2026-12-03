@@ -4,11 +4,12 @@
 # workspace. Bound to mod+1..12 (switch) and mod+shift+1..12 (move), and in the
 # `-dir` forms to mod+k/j and mod+ctrl+shift+k/j.
 #
-# Each monitor owns a block of 12 workspaces: the monitor with the lowest
-# Hyprland id (the internal panel) gets global workspaces 1-12, the next gets
-# 13-24, and so on — offset = monitor_rank * 12. A "local" tag 1..12 on a
-# screen maps to the global workspace `offset + tag`. `hypr-workspace-blocks`
-# pins each block to its screen at runtime, deriving the same rank order.
+# Each monitor owns a block of 12 workspaces (HYPR_WS_PER_MON in hypr-lib.sh):
+# the monitor with the lowest Hyprland id (the internal panel) gets global
+# workspaces 1-12, the next gets 13-24, and so on — offset = monitor_rank * 12.
+# A "local" tag 1..12 on a screen maps to the global workspace `offset + tag`.
+# `hypr-workspace-blocks` pins each block to its screen at runtime, deriving
+# the same rank order.
 #
 # The number keys act on the screen holding the FOCUSED WINDOW (not the one
 # under the cursor), falling back to the focused monitor when no window is
@@ -26,7 +27,9 @@
 # plain `workspace N` / `movetoworkspacesilent N` — i.e. unchanged behaviour.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
+per=$HYPR_WS_PER_MON
 usage='Usage: hypr-workspace switch|move <1..12>
        hypr-workspace switch-dir|move-dir u|d'
 
@@ -43,7 +46,8 @@ fi
 monitors=$(hyprctl -j monitors 2>/dev/null)
 
 # offset = rank of that monitor among all monitors sorted by id, times 12.
-offset=$(jq -r --argjson m "${mon:-0}" '([.[].id] | sort | index($m) // 0) * 12' <<<"$monitors")
+offset=$(jq -r --argjson m "${mon:-0}" --argjson per "$per" \
+    '([.[].id] | sort | index($m) // 0) * $per' <<<"$monitors")
 offset=${offset:-0}
 mon_name=$(jq -r --argjson m "${mon:-0}" 'map(select(.id == $m))[0].name // empty' <<<"$monitors")
 
@@ -71,12 +75,13 @@ if [[ $action == *-dir ]]; then
     cur=$(( act - offset ))
     # Outside its own block — hypr-workspace-blocks is mid-pin, or a named
     # workspace is showing. No local tag to step from.
-    (( cur >= 1 && cur <= 12 )) || exit 0
+    (( cur >= 1 && cur <= per )) || exit 0
 
     clients=$(hyprctl -j clients 2>/dev/null) || exit 1
-    n=$(jq -r --argjson off "$offset" --argjson cur "$cur" --argjson step "$step" '
+    n=$(jq -r --argjson off "$offset" --argjson cur "$cur" --argjson step "$step" \
+           --argjson per "$per" '
         (map(.workspace.id) | unique) as $populated
-        | [ range(1; 13) | select((. - $cur) * $step > 0) ]
+        | [ range(1; $per + 1) | select((. - $cur) * $step > 0) ]
         | map(. as $t | select($populated | index($off + $t)))
         | (if $step > 0 then min else max end) // empty
     ' <<<"$clients")
@@ -89,7 +94,7 @@ if [[ $action == *-dir ]]; then
         # workspace could never push a window onto a second one.
         [[ $action == move-dir ]] || exit 0
         n=$(( cur + step ))
-        (( n >= 1 && n <= 12 )) || exit 0
+        (( n >= 1 && n <= per )) || exit 0
     fi
 
     action=${action%-dir}
@@ -111,12 +116,11 @@ reassert_focus() {
     local focused
     focused=$(hyprctl -j monitors 2>/dev/null \
         | jq -r 'map(select(.focused))[0].name // empty')
-    [[ $focused == "$mon_name" ]] \
-        || hyprctl dispatch "hl.dsp.focus({ monitor = \"$mon_name\" })" >/dev/null
+    [[ $focused == "$mon_name" ]] || hypr_focus_monitor "$mon_name"
 }
 
 case $action in
-    switch) hyprctl dispatch "hl.dsp.focus({ workspace = \"$ws\" })" >/dev/null; reassert_focus ;;
-    move)   hyprctl dispatch "hl.dsp.window.move({ workspace = \"$ws\", follow = false })" >/dev/null; reassert_focus ;;
+    switch) hypr_dispatch "hl.dsp.focus({ workspace = \"$ws\" })"; reassert_focus ;;
+    move)   hypr_dispatch "hl.dsp.window.move({ workspace = \"$ws\", follow = false })"; reassert_focus ;;
     *) echo "$usage" >&2; exit 1 ;;
 esac

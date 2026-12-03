@@ -45,10 +45,11 @@
 # A pass is idempotent. With one monitor it pins 1-12 to it and stops there.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
-# Workspaces per screen. Must match hypr-workspace, hypr-state.sh,
-# hypr-scroll.sh and hypr-adopt-orphans — the whole scheme is that they agree.
-WS_PER_MON=12
+# Workspaces per screen — shared with every other script in the scheme, which
+# only works because they agree.
+WS_PER_MON=$HYPR_WS_PER_MON
 
 apply() {
     local monitors names n r k ws batch sep focused act lo hi
@@ -97,11 +98,11 @@ apply() {
         lo=$(( r * WS_PER_MON + 1 ))
         hi=$(( lo + WS_PER_MON - 1 ))
         (( act >= lo && act <= hi )) && continue
-        hyprctl dispatch "hl.dsp.focus({ monitor = \"${names[r]}\" })" >/dev/null
-        hyprctl dispatch "hl.dsp.focus({ workspace = \"$lo\", on_current_monitor = true })" >/dev/null
+        hypr_focus_monitor "${names[r]}"
+        hypr_dispatch "hl.dsp.focus({ workspace = \"$lo\", on_current_monitor = true })"
     done
 
-    [[ -n $focused ]] && hyprctl dispatch "hl.dsp.focus({ monitor = \"$focused\" })" >/dev/null
+    [[ -n $focused ]] && hypr_focus_monitor "$focused"
     return 0
 }
 
@@ -109,16 +110,7 @@ apply
 
 [[ ${1:-} == --watch ]] || exit 0
 
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-[[ -S $sock ]] || exit 0
-
-# Read the event stream over a fd rather than piping it into `while`, so the
-# daemon can actually be stopped — see the "killable event loops" note in
-# docs/ARCHITECTURE.md.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-trap 'kill $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+hypr_events_open || exit 0
 
 # `>>` is matched explicitly so monitoraddedv2 — which Hyprland emits alongside
 # every monitoradded — falls through instead of running the pass twice.

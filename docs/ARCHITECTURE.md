@@ -3,6 +3,34 @@
 The design notes that aren't obvious from reading the configs — mostly things
 that cost real debugging time.
 
+## Where things live
+
+- **`config/hypr/hyprland.lua`** is only the entry point. It sets up what the
+  modules share (paths, the `v` variables table, the tag keys, the recorded
+  monitor rules) and runs them in order from **`config/hypr/lua/`**:
+  `settings` → `autostart` → `rules` → `new-windows` → *(your `local.lua`)* →
+  `lid` → `binds` → `plugins`. Each module is run through `pcall`, and errors
+  are raised together at the end, so a typo in one file reaches the
+  config-error banner without costing you the keybinds in another. A module
+  missing from `~/.config/hypr/lua/` (a per-file overlay install that hasn't
+  re-run `install.sh` since the module was added) is loaded from next to the
+  real `hyprland.lua` instead. When these notes say "in `hyprland.lua`" they
+  mean the config as a whole.
+- **`bin/hypr-lib.sh`** is sourced by every script that talks to Hyprland: the
+  workspaces-per-screen constant (`HYPR_WS_PER_MON`), the window-order file
+  path, the hyprctl one-liners (`hypr_active_addr`, `hypr_client`,
+  `hypr_focus_window`, `hypr_move_silently`, …) and the event-socket loop
+  (`hypr_events_open`, below). **`bin/hypr-window-lib.sh`** builds on it with
+  everything about geometry: the auto-maximize policy, work areas, the
+  maximize / snap / column shapes and their chrome (`hypr_place`), and the two
+  geometry memories.
+- **`config/eww/scripts/`** has three sourced libraries: `popup-lib.sh` (the
+  popup open/dismiss protocol), `state-lib.sh` (the D-Bus-driven `deflisten`
+  stream that `bluetooth-state.sh` and `network-state.sh` both are, plus the
+  marker-file protocol their click handlers use), and on top of that
+  `bluetooth-lib.sh` / `network-lib.sh` with each subsystem's own paths and
+  popup hooks.
+
 ## Session startup (uwsm / portals)
 
 Hyprland is launched via **uwsm** from the login manager. The wrapper matters:
@@ -131,7 +159,8 @@ File→Quit), and all of those should behave the same.
 Each screen owns a block of 12 workspaces — monitors sorted by Hyprland id,
 rank *r* → offset *r*×12, so local tag 1..12 is global workspace off+1..off+12
 (laptop 1-12, external 13-24). `hypr-workspace`, `hypr-state.sh` and
-`hypr-scroll.sh` all derive it that way.
+`hypr-scroll.sh` all derive it that way, from `HYPR_WS_PER_MON` in
+`bin/hypr-lib.sh`.
 
 Hyprland has to be told the same thing, so a workspace lands on the screen it
 belongs to instead of following focus — but its rule can only name a
@@ -278,10 +307,14 @@ while IFS= read -r line <&3; do … done
 
 The shell now blocks in the `read` **builtin**, which a signal does interrupt,
 and the loop runs in the main shell rather than a subshell — one process fewer
-and any state it keeps lives where the rest of the script can see it. Used by
-`hypr-max-on-open`, `hypr-window-order`, `hypr-raise-focused`,
-`hypr-keep-screen-focus`, `hypr-adopt-orphans --watch`,
-`hypr-workspace-blocks --watch`, `hypr-state.sh` and `eww-bars.sh --watch`.
+and any state it keeps lives where the rest of the script can see it.
+
+That block is `hypr_events_open` in `bin/hypr-lib.sh`; nothing spells it out
+by hand any more. Used by `hypr-max-on-open`, `hypr-window-order`,
+`hypr-raise-focused`, `hypr-keep-screen-focus`, `hypr-adopt-orphans --watch`,
+`hypr-workspace-blocks --watch`, `hypr-wallpaper-rotate`, `hypr-state.sh` and
+`eww-bars.sh --watch`. `hypr-notify-focus` builds the same shape itself because
+it merges a second stream (D-Bus) onto the fd.
 
 `popup-toggle.sh` deliberately keeps the pipeline form: its listener is a
 one-shot that exits from inside the loop on the first `activewindow`, and the

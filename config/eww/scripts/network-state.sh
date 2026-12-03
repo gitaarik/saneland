@@ -22,15 +22,12 @@
 
 set -uo pipefail
 
-pending_wifi_file="${XDG_RUNTIME_DIR:-/tmp}/network-wifi-pending"
-wifi_state_dir="${XDG_RUNTIME_DIR:-/tmp}/network-wifi-state"
-popup_open_file="${XDG_RUNTIME_DIR:-/tmp}/eww-network-popup-open"
-lockfile="${XDG_RUNTIME_DIR:-/tmp}/eww-network-state.lock"
-pid_file="${XDG_RUNTIME_DIR:-/tmp}/eww-network-state.pid"
-mkdir -p "$wifi_state_dir"
+source "${BASH_SOURCE[0]%/*}/network-lib.sh"
 
-# SSIDs can contain any byte (including `/`); hash for safe filenames.
-ssid_hash() { printf '%s' "$1" | sha1sum | cut -c1-16; }
+pending_wifi_file=$net_pending_file
+wifi_state_dir=$net_wifi_state_dir
+popup_open_file=$net_popup_open_file
+mkdir -p "$wifi_state_dir"
 
 emit() {
     local wifi_enabled wifi_enabled_bool wifi_transitioning wifi_target
@@ -49,38 +46,14 @@ emit() {
         esac
     done < <(nmcli -t -f NAME,TYPE,DEVICE connection show --active 2>/dev/null)
 
-    # Wifi transitioning: pending file from network-toggle-wifi.sh with
-    # the same 500ms hold / 10s stale-guard pattern as bluetooth.
-    wifi_transitioning=false
-    wifi_target=""
-    if [[ -f $pending_wifi_file ]]; then
-        local pending target_reached age_ms mtime_ns now_ns
-        pending=$(<"$pending_wifi_file")
-        wifi_target=$pending
-        target_reached=false
-        if [[ ($pending == on && $wifi_enabled == enabled) \
-           || ($pending == off && $wifi_enabled != enabled) ]]; then
-            target_reached=true
-        fi
-        mtime_ns=$(date -r "$pending_wifi_file" +%s%N 2>/dev/null)
-        now_ns=$(date +%s%N)
-        age_ms=$(( (now_ns - ${mtime_ns:-0}) / 1000000 ))
-        # Min 1500ms hold — wifi radio flips much faster than a
-        # bluetooth adapter spinning up, and with the ~300ms emit lag
-        # (gdbus read timeout) a shorter hold leaves only a few
-        # hundred ms of visible indicator. 1.5s gives a comfortable
-        # "I clicked and something is happening" beat. Stale guard at
-        # 10s wipes the file if the target is never reached (rfkill
-        # block, modem yanked).
-        if (( age_ms < 1500 )); then
-            wifi_transitioning=true
-        elif $target_reached || (( age_ms > 10000 )); then
-            rm -f "$pending_wifi_file"
-            wifi_target=""
-        else
-            wifi_transitioning=true
-        fi
-    fi
+    # Wifi transitioning: pending file from network-toggle-wifi.sh. Min 1500ms
+    # hold — wifi radio flips much faster than a bluetooth adapter spinning
+    # up, and with the ~300ms emit lag (gdbus read timeout) a shorter hold
+    # leaves only a few hundred ms of visible indicator. 1.5s gives a
+    # comfortable "I clicked and something is happening" beat.
+    pending_transition "$pending_wifi_file" 1500 "$($wifi_enabled_bool && echo on || echo off)"
+    wifi_transitioning=$TRANSITIONING
+    wifi_target=$TARGET
 
     # Network list: only when wifi is enabled AND the popup is open.
     # `nmcli device wifi list` forces NM to surface fresh scan data
@@ -147,10 +120,8 @@ emit() {
             local net_state=idle
             if [[ -f $state_file ]]; then
                 net_state=$(<"$state_file")
-                local nstate_age_ms nstate_mtime_ns nstate_now_ns
-                nstate_mtime_ns=$(date -r "$state_file" +%s%N 2>/dev/null)
-                nstate_now_ns=$(date +%s%N)
-                nstate_age_ms=$(( (nstate_now_ns - ${nstate_mtime_ns:-0}) / 1000000 ))
+                local nstate_age_ms
+                nstate_age_ms=$(file_age_ms "$state_file")
                 case $net_state in
                     connecting)
                         if $active && (( nstate_age_ms >= 1000 )); then
@@ -203,89 +174,20 @@ emit() {
           networks_loaded:$nl}'
 }
 
-# Blocking flock — same rationale as bluetooth-state.sh (events that
-# arrive while emit is mid-run queue behind it rather than getting
-# dropped).
-emit_locked() {
-    {
-        flock 9
-        emit
-    } 9>"$lockfile"
+# Is a wifi toggle or a per-network connect attempt in flight?
+busy() {
+    [[ -f $pending_wifi_file ]] \
+        || [[ -n $(find "$wifi_state_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]
 }
 
-# Expose PID for SIGUSR1 from click handlers. Trap just sets a flag —
-# calling emit_locked from the trap deadlocks if the poller is mid-emit
-# (the trap's nested flock blocks but the trap can't return). The flag
-# gets drained by the `read -t` timeout in the main loop.
-echo $$ > "$pid_file"
-need_emit=false
-trap 'need_emit=true' USR1
-
-emit_locked
-
-# Adaptive poller: fast cadence while wifi toggle or per-network
-# connect attempts are in flight, 5s idle.
-(
-    while :; do
-        if [[ -f $pending_wifi_file ]] \
-           || [[ -n $(find "$wifi_state_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) ]]; then
-            sleep 0.3
-        else
-            sleep 5
-        fi
-        emit_locked
-    done
-) &
-poller_pid=$!
-# Cleanup on EXIT only; INT/TERM must exit too — a trap that merely cleaned
-# up left the script running, and old copies piled up across eww restarts.
-trap 'kill $poller_pid 2>/dev/null; rm -f "$pid_file"' EXIT
-trap 'exit' INT TERM
-
-# NetworkManager fires PropertiesChanged on the device/connection
-# interfaces when wifi connects, scans complete, etc. Wrap gdbus in an
-# outer retry loop so a transient dbus race after login doesn't kill
-# us (same fix as bluetooth-state.sh).
+# NetworkManager fires PropertiesChanged on the device/connection interfaces
+# when wifi connects, scans complete, etc.
 #
-# Debounce/throttle: a single wifi scan produces dozens of events
-# (signal-strength PropertiesChanged on every AP, AccessPointAdded
-# per network found). Emitting on each one previously had NM busy
-# answering nmcli all the time. We throttle to at most one emit per
-# `min_emit_interval_ms` from dbus events; the first event in a quiet
-# window still fires immediately (no first-event lag).
-min_emit_interval_ms=1000
-pending=false
-now_ms() { echo $(($(date +%s%N) / 1000000)); }
-last_emit_ms=$(now_ms)
-while :; do
-    exec 3< <(gdbus monitor --system --dest org.freedesktop.NetworkManager 2>/dev/null)
-    while :; do
-        if IFS= read -u 3 -t 0.3 -r line; then
-            case "$line" in
-                *PropertiesChanged*|*StateChanged*|*AccessPointAdded*|*AccessPointRemoved*)
-                    pending=true
-                    ;;
-            esac
-        elif (( $? <= 128 )); then
-            break
-        fi
-        # SIGUSR1 from click handlers / popup open: emit immediately,
-        # bypassing the throttle so popup-open feels instant.
-        if $need_emit; then
-            need_emit=false
-            pending=false
-            emit_locked
-            last_emit_ms=$(now_ms)
-        fi
-        if $pending; then
-            now=$(now_ms)
-            if (( now - last_emit_ms >= min_emit_interval_ms )); then
-                pending=false
-                emit_locked
-                last_emit_ms=$now
-            fi
-        fi
-    done
-    exec 3<&-
-    sleep 2
-done
+# Throttled to one emit per second from dbus events: a single wifi scan
+# produces dozens of them (signal-strength PropertiesChanged on every AP,
+# AccessPointAdded per network found), and emitting on each one had NM busy
+# answering nmcli all the time. The first event in a quiet window still fires
+# immediately, and a kick from a click handler / popup open bypasses the
+# throttle so the popup feels instant.
+state_stream network org.freedesktop.NetworkManager \
+    'PropertiesChanged|StateChanged|AccessPointAdded|AccessPointRemoved' 1000 busy

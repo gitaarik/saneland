@@ -4,12 +4,17 @@
 #
 #   source "${HOME}/.local/bin/hypr-window-lib.sh"
 #
-# Holds the monitor/scale -> work-area computation that used to be
-# copy-pasted across hypr-fill-work-area, hypr-toggle-maximize,
-# hypr-center-window and hypr-max-on-open, plus the two geometry
-# primitives those scripts apply (maximize, and apply-explicit-geometry).
+# Holds everything about a window's GEOMETRY: the auto-maximize policy, the
+# monitor/scale -> work-area computation, the shapes built on it (maximize,
+# snap, column) with the chrome that goes with each, and the two memories —
+# restore-from-maximize and the per-class remembered geometry.
+#
+# The plain hyprctl helpers (hypr_active_addr, hypr_client, the event loop…)
+# are in hypr-lib.sh, sourced here, so a window script needs only this file.
 #
 # Not executable on its own — it only defines functions.
+
+source "${HOME}/.local/bin/hypr-lib.sh"
 
 # ---------------------------------------------------------------------------
 # Auto-maximize policy
@@ -178,8 +183,7 @@ hypr_work_area() {
 
 # The id of the monitor a window is on, or empty if the window is unknown.
 hypr_window_monitor() {
-    hyprctl -j clients 2>/dev/null \
-        | jq -r --arg a "$1" '.[] | select(.address == $a) | .monitor' 2>/dev/null
+    hypr_client "$1" | jq -r '.monitor' 2>/dev/null
 }
 
 # hypr_work_area for the monitor a specific WINDOW is on. This is what almost
@@ -248,6 +252,19 @@ hypr_geom() {
     printf 'dispatch hl.dsp.window.move({ x = %s, y = %s, window = "address:%s" })' "$4" "$5" "$1"
 }
 
+# hypr_place ADDR W H X Y MODE — give ADDR that geometry and that chrome, in
+# one batch. Every shape below ends here.
+hypr_place() {
+    hyprctl --batch "$(hypr_geom "$1" "$2" "$3" "$4" "$5") ; $(hypr_chrome "$1" "$6")" >/dev/null
+}
+
+# hypr_center ADDR W H MODE — hypr_place, centred in the work area last
+# measured by hypr_work_area.
+hypr_center() {
+    hypr_place "$1" "$2" "$3" \
+        $(( WORK_X + (WORK_W - $2) / 2 )) $(( WORK_Y + (WORK_H - $3) / 2 )) "$4"
+}
+
 # hypr_lua CLAUSES — the same clauses as Lua statements, one hl.dispatch() per
 # line, for splicing into a `hyprctl eval` chunk that has to decide and act in
 # one go (no frame drawn in between).
@@ -266,7 +283,7 @@ hypr_lua() {
 hypr_set_max() {
     local addr=$1
     hypr_work_area_for "$addr" || return 1
-    hyprctl --batch "$(hypr_geom "$addr" "$WORK_W" "$WORK_H" "$WORK_X" "$WORK_Y") ; $(hypr_chrome "$addr" max)" >/dev/null
+    hypr_place "$addr" "$WORK_W" "$WORK_H" "$WORK_X" "$WORK_Y" max
 }
 
 # ---------------------------------------------------------------------------
@@ -342,7 +359,7 @@ hypr_set_snap() {
     local addr=$1 horiz=$2 vert=$3
     hypr_work_area_for "$addr" || return 1
     hypr_snap_geom "$horiz" "$vert"
-    hyprctl --batch "$(hypr_geom "$addr" "$SNAP_W" "$SNAP_H" "$SNAP_X" "$SNAP_Y") ; $(hypr_chrome "$addr" snap)" >/dev/null
+    hypr_place "$addr" "$SNAP_W" "$SNAP_H" "$SNAP_X" "$SNAP_Y" snap
 }
 
 # A "column" is the third snap shape: full height like a left/right half, but
@@ -369,8 +386,7 @@ hypr_set_column() {
     local addr=$1 w=$2 bw=$HYPR_SNAP_BORDER
     hypr_work_area_for "$addr" || return 1
     (( w > WORK_W - bw - bw )) && w=$(( WORK_W - bw - bw ))
-    hyprctl --batch "$(hypr_geom "$addr" "$w" $(( WORK_H - bw - bw )) \
-                        $(( WORK_X + (WORK_W - w) / 2 )) $(( WORK_Y + bw ))) ; $(hypr_chrome "$addr" snap)" >/dev/null
+    hypr_center "$addr" "$w" $(( WORK_H - bw - bw )) snap
 }
 
 # Apply an explicit geometry to a window, picking the chrome to match: a
@@ -387,7 +403,7 @@ hypr_apply_geom() {
     hypr_work_area_for "$addr" || return 1
     local mode=normal
     hypr_fills_work_area "$w" "$h" && mode=max
-    hyprctl --batch "$(hypr_geom "$addr" "$w" "$h" "$x" "$y") ; $(hypr_chrome "$addr" "$mode")" >/dev/null
+    hypr_place "$addr" "$w" "$h" "$x" "$y" "$mode"
 }
 
 # ---------------------------------------------------------------------------

@@ -34,12 +34,14 @@
 set -uo pipefail
 # shellcheck source=/dev/null
 source "$HOME/.config/eww/scripts/popup-lib.sh"
+# shellcheck source=/dev/null
+source "$HOME/.local/bin/hypr-lib.sh"
 
 window=${1:?missing window name}
 pid_file=$runtime/eww-popup-listener-$window.pid
-dismiss=$HOME/.config/eww/scripts/popup-dismiss.sh
+dismiss=$scripts/popup-dismiss.sh
 
-if eww active-windows 2>/dev/null | grep -q "^$window:"; then
+if open_popups | grep -qxF -- "$window"; then
   "$dismiss" "$window"
   exit 0
 fi
@@ -56,7 +58,7 @@ fi
 # it also recovers if a prior race left more than one popup open.
 while IFS= read -r other; do
   [[ -n $other && $other != "$window" ]] && "$dismiss" "$other"
-done < <(eww active-windows 2>/dev/null | cut -d: -f1 | grep -- '-popup$' | grep -vx 'start-apps-popup')
+done < <(open_popups)
 
 # Open the popup on the monitor the cursor is on, so clicking any screen's bar
 # pops up on THAT screen. eww's --screen is a GDK monitor index: the monitor's
@@ -67,20 +69,12 @@ done < <(eww active-windows 2>/dev/null | cut -d: -f1 | grep -- '-popup$' | grep
 # valid index on a single monitor, so this is a no-op there and needs no
 # guarding.
 read -r _cx _cy <<< "$(hyprctl cursorpos 2>/dev/null | tr -d ',')"
-screen=$(hyprctl monitors -j | python3 -c '
-import json, sys
-try:
-    cx, cy = int(sys.argv[1]), int(sys.argv[2])
-except (IndexError, ValueError):
-    print(0); sys.exit(0)
-order = sys.argv[3].split()
-for m in json.load(sys.stdin):
-    w, h = m["width"] / m["scale"], m["height"] / m["scale"]
-    if m["x"] <= cx < m["x"] + w and m["y"] <= cy < m["y"] + h:
-        print(order.index(m["name"]) if m["name"] in order else 0); sys.exit(0)
-print(0)
-' "$_cx" "$_cy" "$("$HOME/.config/eww/scripts/screen-order.sh" | tr '\n' ' ')" 2>/dev/null)
-screen=${screen:-0}
+cursor_mon=$(hyprctl monitors -j 2>/dev/null | jq -r \
+    --argjson cx "${_cx:-0}" --argjson cy "${_cy:-0}" '
+    first(.[] | select($cx >= .x and $cx < .x + .width / .scale
+                       and $cy >= .y and $cy < .y + .height / .scale)) | .name' 2>/dev/null)
+screen=$("$scripts/screen-order.sh" | grep -nxF -- "$cursor_mon" | cut -d: -f1)
+screen=$(( ${screen:-1} - 1 ))
 
 # --no-daemonize: if the daemon can't be reached, fail — do NOT let eww fork a
 # second one. `open` is the only subcommand that auto-starts a server, and the
@@ -129,7 +123,7 @@ if [[ $window == start-popup ]]; then
     # line (see start-apps-panel); this update fills it in when the scan lands.
     # The cached no-change path returns in milliseconds, well within the
     # Browse-apps hover-intent delay, so that line never actually flashes then.
-    ( apps_json=$("$HOME/.config/eww/scripts/start-apps.sh" 2>/dev/null)
+    ( apps_json=$("$scripts/start-apps.sh" 2>/dev/null)
       if [[ -n $apps_json ]]; then
           first_cat=$(printf '%s' "$apps_json" | python3 -c \
               'import json,sys; c=json.load(sys.stdin)["categories"]; print(c[0] if c else "")')
@@ -143,32 +137,13 @@ if [[ $window == start-popup ]]; then
     # END of this script, not here — see the deferred `eww open` below.
 fi
 
-# Bluetooth: clear stale error markers from prior connect attempts so the
-# popup opens with a clean slate. The state-script's next emit will
-# reflect the cleared state.
-if [[ $window == bluetooth-popup ]]; then
-    bt_state_dir=${XDG_RUNTIME_DIR:-/tmp}/bluetooth-device-state
-    for f in "$bt_state_dir"/*; do
-        [[ -f $f && $(<"$f") == error ]] && rm -f "$f"
-    done
-    bt_pid_file=${XDG_RUNTIME_DIR:-/tmp}/eww-bluetooth-state.pid
-    [[ -f $bt_pid_file ]] && kill -USR1 "$(<"$bt_pid_file")" 2>/dev/null
-fi
-
-if [[ $window == network-popup ]]; then
-    net_state_dir=${XDG_RUNTIME_DIR:-/tmp}/network-wifi-state
-    for f in "$net_state_dir"/*; do
-        [[ -f $f && $(<"$f") == error ]] && rm -f "$f"
-    done
-    # Flag for network-state.sh so it knows to build the (expensive)
-    # wifi network list. While the popup is closed the script skips
-    # that query — `nmcli device wifi list` forces NM to surface fresh
-    # scan data and is the dominant cost. Must touch BEFORE the SIGUSR1
-    # so the immediate emit sees the flag.
-    touch "${XDG_RUNTIME_DIR:-/tmp}/eww-network-popup-open"
-    net_pid_file=${XDG_RUNTIME_DIR:-/tmp}/eww-network-state.pid
-    [[ -f $net_pid_file ]] && kill -USR1 "$(<"$net_pid_file")" 2>/dev/null
-fi
+# Bluetooth and network keep their own open hooks, next to the state they
+# touch: both clear stale error markers from prior connect attempts and make
+# their state stream re-emit, and the network one also flags the popup as open.
+case $window in
+    bluetooth-popup) source "$scripts/bluetooth-lib.sh"; bt_popup_opened ;;
+    network-popup)   source "$scripts/network-lib.sh";   net_popup_opened ;;
+esac
 
 # Close action lives INSIDE the while loop, not after it. Reason: with
 # `... | while ...; break`, the while subshell exits on break but ncat
@@ -177,9 +152,8 @@ fi
 # — so a post-loop close would lag by one focus change. Inline + exit
 # fires the dismiss the instant we match; the orphaned ncat reaps itself
 # on its next write.
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
 {
-  ncat -U "$sock" 2>/dev/null | while IFS= read -r line; do
+  ncat -U "$HYPR_EVENT_SOCK" 2>/dev/null | while IFS= read -r line; do
     case "$line" in
       activewindow*)
         "$dismiss" "$window"

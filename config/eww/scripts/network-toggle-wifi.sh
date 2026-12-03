@@ -6,24 +6,16 @@
 
 set -uo pipefail
 
-pending_file="${XDG_RUNTIME_DIR:-/tmp}/network-wifi-pending"
-state_pid_file="${XDG_RUNTIME_DIR:-/tmp}/eww-network-state.pid"
+source "${BASH_SOURCE[0]%/*}/network-lib.sh"
 
 state=$(nmcli -t -f WIFI radio 2>/dev/null)
+[[ $state == enabled ]] && target=off || target=on
 
 # Write the pending-target file FIRST, then signal, THEN call nmcli.
 # `nmcli radio wifi on` takes ~1.5s to return — signalling only after
-# would push the first emit past the 1000ms minimum hold, so the
-# "Turning on..." beat would never appear.
-if [[ $state == enabled ]]; then
-    echo off > "$pending_file"
-else
-    echo on > "$pending_file"
-fi
-[[ -f $state_pid_file ]] && kill -USR1 "$(<"$state_pid_file")" 2>/dev/null
+# would push the first emit past the minimum hold, so the "Turning on..."
+# beat would never appear.
+echo "$target" > "$net_pending_file"
+kick_state network
 
-if [[ $state == enabled ]]; then
-    nmcli radio wifi off >/dev/null
-else
-    nmcli radio wifi on >/dev/null
-fi
+nmcli radio wifi "$target" >/dev/null

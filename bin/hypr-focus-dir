@@ -39,6 +39,7 @@
 # point of the test above.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
 case ${1:-} in
     l|left)  dir=l ;;
@@ -91,7 +92,7 @@ if [[ -n $active ]]; then
     ' <<<"$clients")
 
     if [[ -n $target ]]; then
-        hyprctl dispatch "hl.dsp.focus({ window = \"address:$target\" })" >/dev/null
+        hypr_focus_window "$target"
         exit 0
     fi
 fi
@@ -164,7 +165,7 @@ next_win=$(jq -r --arg mon "$next" --argjson mons "$monitors" '
 ' <<<"$clients")
 
 if [[ -n $next_win ]]; then
-    hyprctl dispatch "hl.dsp.focus({ window = \"address:$next_win\" })" >/dev/null
+    hypr_focus_window "$next_win"
     exit 0
 fi
 

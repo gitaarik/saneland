@@ -1,6 +1,6 @@
 -- saneland — local Hyprland overrides
 --
--- Loaded from hyprland.lua (end of its Variables section), AFTER the base
+-- Loaded from hyprland.lua (after its Variables table), AFTER the base
 -- defaults and BEFORE the keybinds — so anything set here wins and is visible
 -- to the keybinds. This file is git-ignored: your machine-specific settings
 -- live here while the tracked base config stays identical for everyone.

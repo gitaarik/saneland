@@ -7,16 +7,15 @@
 # Usage: hypr-reorder-window left|right
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
 dir=${1:?Usage: $0 left|right}
 
-state=${XDG_CACHE_HOME:-$HOME/.cache}/hypr-window-order
+state=$HYPR_ORDER_FILE
 [[ ! -r $state ]] && exit 0
 
-addr=$(hyprctl -j activewindow | jq -r '.address // ""')
+addr=$(hypr_active_addr) || exit 0
 ws=$(hyprctl -j activeworkspace | jq -r '.id // 0')
-
-[[ -z $addr ]] && exit 0
 
 # Read all lines for the current workspace into an array.
 mapfile -t lines < <(awk -F'\t' -v ws="$ws" '$1 == ws { print }' "$state")
@@ -61,4 +60,4 @@ mv "$tmpfile" "$state"
 # Touch the file so any tail-following process sees activity; the
 # hypr-state.sh emitter is event-driven, so also nudge it by sending a
 # benign hyprctl command that produces an activewindow event.
-hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null
+hypr_focus_window "$addr"

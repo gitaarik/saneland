@@ -33,7 +33,7 @@ table of defaults as `local v = ...`. `install.sh` seeds it from
   (`v.term`, `v.browser`, `v.launcher`, `v.lock`). The base keybinds are
   defined *after* local.lua runs, so an `hl.unbind` here would be undone by
   them; rebinding a base key to something else entirely means editing
-  `hyprland.lua`.
+  `lua/binds.lua`.
 
 ### eww bar styling — `config/eww/_local.scss`
 Imported by `_eww-common.scss`. The active theme's palette (`$bg`, `$fg`,

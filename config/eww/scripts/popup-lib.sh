@@ -7,6 +7,7 @@
 # shellcheck shell=bash
 
 runtime=${XDG_RUNTIME_DIR:-/tmp}
+scripts=$HOME/.config/eww/scripts
 
 # "A popup may be open."
 #

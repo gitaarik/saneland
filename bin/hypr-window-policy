@@ -182,7 +182,7 @@ case $cmd in
         [[ -z $class ]] && die "no window focused"
         [[ $(hypr_policy_for "$class") == never ]] \
             && die "$class is 'never' — its geometry is deliberately not remembered"
-        IFS=' ' read -r w h x y mon < <(jq -r \
+        read -r w h x y mon < <(jq -r \
             '"\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"' <<<"$client")
         # WORK_MON is set by hypr_save_geometry, via the work area it measured.
         hypr_save_geometry "$class" "$w" "$h" "$x" "$y" "$mon" \

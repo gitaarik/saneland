@@ -28,6 +28,8 @@
 set -uo pipefail
 
 scripts=$(dirname "$(readlink -f "$0")")
+# shellcheck source=/dev/null
+source "$HOME/.local/bin/hypr-lib.sh"
 
 # The daemon is started by ensure_daemon below and inherits this env.
 # GtkCalendar reads first-day-of-week from LC_TIME; en_GB gives a Monday-first
@@ -285,19 +287,13 @@ heal_bars() {
 }
 
 if [[ ${1:-} == --watch ]]; then
-  # Re-sync whenever Hyprland reports a monitor change. Same socket2 + ncat
-  # pattern as popup-toggle.sh's dismiss listener. The short sleep lets GDK
+  # Re-sync whenever Hyprland reports a monitor change. The short sleep lets GDK
   # register the new output before we ask eww to target its index.
   #
-  # Read over a fd rather than piping into `while`, so the watcher can actually
-  # be stopped — see the "killable event loops" note in docs/ARCHITECTURE.md.
-  # Killing the pipeline form left the loop orphaned and still re-syncing bars,
-  # which fights a replacement watcher over the same eww windows.
-  sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-  exec 3< <(ncat -U "$sock" 2>/dev/null)
-  ncat_pid=$!
-  trap 'kill $ncat_pid 2>/dev/null' EXIT
-  trap 'exit' INT TERM
+  # In the killable form (hypr_events_open): killing the pipeline form left the
+  # loop orphaned and still re-syncing bars, which fights a replacement watcher
+  # over the same eww windows.
+  hypr_events_open || exit 0
 
   # The heal check is driven by ELAPSED TIME, not by `read` timing out.
   # socket2 carries every window and workspace event, so on a machine in use

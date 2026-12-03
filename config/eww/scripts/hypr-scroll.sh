@@ -31,6 +31,8 @@
 # in practice that's rare for workspace/window cycling.
 
 set -uo pipefail
+# shellcheck source=/dev/null
+source "$HOME/.local/bin/hypr-lib.sh"
 
 target=${1:?missing target}
 direction=${2:?missing direction}
@@ -69,12 +71,12 @@ fi
 # if the cursor can't be placed.
 read -r _cx _cy <<< "$(hyprctl cursorpos 2>/dev/null | tr -d ',')"
 read -r off cur < <(hyprctl -j monitors | jq -r \
-    --argjson cx "${_cx:-0}" --argjson cy "${_cy:-0}" '
+    --argjson cx "${_cx:-0}" --argjson cy "${_cy:-0}" --argjson per "$HYPR_WS_PER_MON" '
     sort_by(.id) as $s
     | ([ $s[] | select($cx >= .x and $cx < .x + .width / .scale
                        and $cy >= .y and $cy < .y + .height / .scale) ][0]
        // ($s | map(select(.focused))[0]) // $s[0]) as $m
-    | "\(([$s[].id] | index($m.id)) * 12) \($m.activeWorkspace.id)"')
+    | "\(([$s[].id] | index($m.id)) * $per) \($m.activeWorkspace.id)"')
 
 # Window cycling reuses hypr-cycle-maximize (also bound to mod+Tab /
 # mod+Shift+Tab), which walks the workspace's windows in the taskbar's
@@ -84,16 +86,14 @@ case "$target" in
   workspace)
     # Ring = this block's non-empty workspaces (+ the current one), sorted. Cycle
     # within it; up = previous, down = next, with wrap.
-    mapfile -t ring < <(hyprctl -j workspaces | jq -r --argjson off "${off:-0}" --argjson cur "${cur:-0}" '
-        ([ .[] | select(.id > $off and .id <= ($off + 12) and .windows > 0) | .id ] + [$cur])
+    mapfile -t ring < <(hyprctl -j workspaces | jq -r --argjson off "${off:-0}" --argjson cur "${cur:-0}" \
+                                                      --argjson per "$HYPR_WS_PER_MON" '
+        ([ .[] | select(.id > $off and .id <= ($off + $per) and .windows > 0) | .id ] + [$cur])
         | unique | .[]')
     (( ${#ring[@]} > 1 )) || exit 0
     idx=0; for i in "${!ring[@]}"; do [[ ${ring[i]} == "$cur" ]] && idx=$i; done
-    if [[ $direction == up ]]; then
-        hyprctl dispatch "hl.dsp.focus({ workspace = \"${ring[$(( (idx - 1 + ${#ring[@]}) % ${#ring[@]} ))]}\" })"
-    else
-        hyprctl dispatch "hl.dsp.focus({ workspace = \"${ring[$(( (idx + 1) % ${#ring[@]} ))]}\" })"
-    fi
+    [[ $direction == up ]] && step=-1 || step=1
+    hypr_dispatch "hl.dsp.focus({ workspace = \"${ring[$(( (idx + step + ${#ring[@]}) % ${#ring[@]} ))]}\" })"
     ;;
   window)
     # Pass the scrolled screen's workspace explicitly — hypr-cycle-maximize

@@ -10,16 +10,12 @@
 # Removed on closewindow; workspace updated on movewindow.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
-state_file=${XDG_CACHE_HOME:-$HOME/.cache}/hypr-window-order
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-
+state_file=$HYPR_ORDER_FILE
 mkdir -p "$(dirname "$state_file")"
 
-if [[ ! -S $sock ]]; then
-    echo "hypr-window-order: Hyprland event socket not found: $sock" >&2
-    exit 1
-fi
+hypr_events_require
 
 # Seed the file with existing windows in hyprctl-native order.
 # A special workspace has no id in 0.57; its name never matches a numeric id.
@@ -29,7 +25,7 @@ hyprctl -j clients | jq -r '.[] | "\(.workspace.id // .workspace.name)\t\(.addre
 # the new window after whichever was focused right BEFORE the new one
 # (sometimes the new window auto-focuses by the time openwindow fires).
 last_focused=""
-current_focused=$(hyprctl -j activewindow 2>/dev/null | jq -r '.address // ""')
+current_focused=$(hypr_active_addr)
 
 # The file's first column is the numeric workspace id that hypr-cycle-maximize
 # and hypr-reorder-window match against. Events don't reliably carry one —
@@ -37,28 +33,19 @@ current_focused=$(hyprctl -j activewindow 2>/dev/null | jq -r '.address // ""')
 # from hyprctl. A special workspace (`special:min7` for a minimized window) has
 # no id at all in 0.57, so it keeps its name, which matches no tag.
 ws_id() { # ws_id FIELD ADDR
-    if [[ $1 =~ ^-?[0-9]+$ ]]; then
-        echo "$1"
-    else
-        hyprctl -j clients 2>/dev/null \
-            | jq -r --arg a "$2" --arg f "$1" \
-                'first(.[] | select(.address == $a) | .workspace | .id // .name) // $f'
-    fi
+    local ws=$1
+    [[ $ws =~ ^-?[0-9]+$ ]] || ws=$(hypr_client "$2" | jq -r '.workspace | .id // .name // empty')
+    echo "${ws:-$1}"
 }
 
-# Read the event stream over a fd rather than piping it into `while`, so the
-# daemon can actually be stopped — see the "killable event loops" note in
-# docs/ARCHITECTURE.md. It also puts the loop in THIS shell, which is where
-# last_focused/current_focused above want to live anyway.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-trap 'kill $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+# The loop runs in THIS shell (see hypr_events_open), which is where
+# last_focused/current_focused above have to live.
+hypr_events_open
 
 while IFS= read -r line <&3; do
     case "$line" in
         activewindow*)
-            new_focus=$(hyprctl -j activewindow 2>/dev/null | jq -r '.address // ""')
+            new_focus=$(hypr_active_addr)
             if [[ -n $new_focus && $new_focus != "$current_focused" ]]; then
                 last_focused=$current_focused
                 current_focused=$new_focus

@@ -22,26 +22,14 @@ source "${BASH_SOURCE[0]%/*}/bluetooth-lib.sh"
 
 mac=${1:?missing MAC address}
 
-state_dir="${XDG_RUNTIME_DIR:-/tmp}/bluetooth-device-state"
-state_pid_file="${XDG_RUNTIME_DIR:-/tmp}/eww-bluetooth-state.pid"
+state_dir=$bt_device_state_dir
 mkdir -p "$state_dir"
 
 # Clear ANY state on OTHER devices — error markers AND stale
 # connecting/disconnecting indicators from a prior click whose
-# bluetoothctl hasn't returned yet. The user has moved on; the
-# spinner on an abandoned device is noise. Our own state file (if
-# any) is overwritten below.
-#
-# Note: the abandoned bluetoothctl process keeps running in the
-# background. When it eventually returns, it'll either rm a file
-# that's already gone (harmless) or write a new error file (which
-# the user can ignore — it'll clear on the next click or popup
-# re-open).
-for f in "$state_dir"/*; do
-    [[ -f $f ]] || continue
-    [[ $(basename "$f") == "$mac" ]] && continue
-    rm -f "$f"
-done
+# bluetoothctl hasn't returned yet. Our own state file (if any) is
+# overwritten below.
+clear_other_markers "$state_dir" "$mac"
 
 # Decide direction. Don't blindly call connect — if the device is
 # already connected this would be a disconnect attempt.
@@ -78,9 +66,9 @@ fi
 
 echo "$in_progress" > "$state_dir/$mac"
 
-# Kick the state script (SIGUSR1) so the popup shows the in-progress
-# state without waiting for the next 300ms poll tick.
-[[ -f $state_pid_file ]] && kill -USR1 "$(<"$state_pid_file")" 2>/dev/null
+# Kick the state script so the popup shows the in-progress state without
+# waiting for the next 300ms poll tick.
+kick_state bluetooth
 
 # bluetoothctl connect blocks until bluez confirms (5–15s on misses).
 # Run in the background so the click handler returns immediately and
@@ -93,15 +81,7 @@ echo "$in_progress" > "$state_dir/$mac"
         bluetoothctl disconnect "$mac" >/dev/null 2>&1
         sleep 1
     fi
-    if bluetoothctl "$action" "$mac" >/dev/null 2>&1; then
-        # On success, bluez fires Connected change; the state script's
-        # next emit will see the new value and clear the state file.
-        # Remove it eagerly here too so the row settles even if the
-        # gdbus event is somehow missed.
-        rm -f "$state_dir/$mac"
-    else
-        echo error > "$state_dir/$mac"
-    fi
-    [[ -f $state_pid_file ]] && kill -USR1 "$(<"$state_pid_file")" 2>/dev/null
+    attempt "$state_dir/$mac" bluetoothctl "$action" "$mac"
+    kick_state bluetooth
 ) &
 disown

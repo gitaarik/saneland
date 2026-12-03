@@ -25,13 +25,17 @@ case "$1" in
         ;;
 esac
 
+# flip DIR LINK TARGET — point DIR/LINK at TARGET (relative to DIR). This is the
+# whole mechanism: each app keeps a -dark and a -light file and reads the link.
+flip() { (cd "$1" && ln -sf "$3" "$2"); }
+
 # Shared state file — read by anything that follows the active theme.
 mkdir -p ~/.cache
 echo "$COLOR_SCHEME" > ~/.cache/current-theme
 
 # --- swaync — swap style-dark.css / style-light.css and reload ---
 if [[ -d ~/.config/swaync ]]; then
-    (cd ~/.config/swaync/ && ln -sf "style-$COLOR_SCHEME.css" style.css)
+    flip ~/.config/swaync style.css "style-$COLOR_SCHEME.css"
     swaync-client --reload-css &>/dev/null
 fi
 
@@ -46,7 +50,7 @@ fi
 # `eww open bar` no longer works: it lacks the required `mon` arg and would open
 # on only one monitor.
 if [[ -d ~/.config/eww ]] && pgrep -x eww >/dev/null; then
-    (cd ~/.config/eww/ && ln -sf "eww-$COLOR_SCHEME.scss" eww.scss)
+    flip ~/.config/eww eww.scss "eww-$COLOR_SCHEME.scss"
     # stderr goes to a log, not /dev/null. eww-bars.sh is the only thing that
     # can say "eww daemon did not come up", and discarding that is why a failed
     # respawn used to leave no bar AND no explanation — the switch looked like
@@ -60,7 +64,7 @@ fi
 # inactive blends in — so the flip keeps "active = most noticeable" on both
 # themes rather than leaving dark-theme borders on a light background.
 if [[ -d ~/.config/hypr ]]; then
-    (cd ~/.config/hypr/ && ln -sf "border-colors-$COLOR_SCHEME.lua" border-colors.lua)
+    flip ~/.config/hypr border-colors.lua "border-colors-$COLOR_SCHEME.lua"
 fi
 if pgrep -x Hyprland >/dev/null; then
     hyprctl reload &>/dev/null
@@ -88,9 +92,10 @@ fi
 # use different themes).
 if [[ -d ~/.config/gtk-3.0 ]]; then
     if [[ $COLOR_SCHEME == dark ]]; then
-        (cd ~/.config/gtk-3.0/ && ln -sf settings-dark.ini settings.ini && ln -sf gtk-dark.css gtk.css)
+        flip ~/.config/gtk-3.0 settings.ini settings-dark.ini
+        flip ~/.config/gtk-3.0 gtk.css gtk-dark.css
     else
-        (cd ~/.config/gtk-3.0/ && rm -f settings.ini gtk.css)
+        rm -f ~/.config/gtk-3.0/settings.ini ~/.config/gtk-3.0/gtk.css
     fi
 fi
 if command -v gsettings &>/dev/null; then
@@ -110,7 +115,7 @@ fi
 
 # --- rofi — flip the color scheme include ---
 if command -v rofi &>/dev/null && [[ -d ~/.config/rofi ]]; then
-    (cd ~/.config/rofi/ && ln -sf "colorSchemes/$COLOR_SCHEME.rasi" colorScheme.rasi)
+    flip ~/.config/rofi colorScheme.rasi "colorSchemes/$COLOR_SCHEME.rasi"
 fi
 
 # --- KDE/Qt apps (Dolphin, …) — copy the Breeze scheme's colors into kdeglobals ---

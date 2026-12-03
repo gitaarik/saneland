@@ -30,13 +30,9 @@
 # all of those should behave the same.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-
-if [[ ! -S $sock ]]; then
-    echo "hypr-keep-screen-focus: Hyprland event socket not found: $sock" >&2
-    exit 1
-fi
+hypr_events_require
 
 # Is $1 still connected, and is the workspace it currently shows empty?
 #
@@ -60,13 +56,7 @@ screen_is_empty() {
 cur_mon=$(hyprctl -j monitors 2>/dev/null | jq -r 'map(select(.focused))[0].name // ""')
 just_closed=0
 
-# Read the event stream over a fd rather than piping it into `while`, so the
-# daemon can actually be stopped — see the "killable event loops" note in
-# docs/ARCHITECTURE.md.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-trap 'kill $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+hypr_events_open
 
 # Patterns match `>>` explicitly so focusedmonv2 (which repeats every
 # focusedmon) falls through to the reset arm instead of firing a second time.
@@ -82,7 +72,7 @@ while IFS= read -r line <&3; do
                && screen_is_empty "$cur_mon"; then
                 # cur_mon deliberately left alone — the dispatch echoes its own
                 # focusedmon, which takes the else arm and re-affirms it.
-                hyprctl dispatch "hl.dsp.focus({ monitor = \"$cur_mon\" })" >/dev/null
+                hypr_focus_monitor "$cur_mon"
             else
                 cur_mon=$mon
             fi

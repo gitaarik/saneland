@@ -25,7 +25,24 @@
 # BT_PW_AVAILABLE=0 and callers fall back to trusting BlueZ, so a dead
 # PipeWire never produces false "disconnected" rows.
 
-bt_audio_class_dir="${XDG_RUNTIME_DIR:-/tmp}/bluetooth-audio-class"
+source "${BASH_SOURCE[0]%/*}/state-lib.sh"
+
+# Marker files shared by bluetooth-state.sh and the click handlers (the
+# protocol is described in state-lib.sh):
+#   bt_pending_file        the adapter power target ("on"/"off") while a toggle
+#                          is in flight — written by bluetooth-toggle.sh
+#   bt_device_state_dir/   one file per MAC holding "connecting",
+#                          "disconnecting" or "error" — bluetooth-device.sh
+bt_pending_file=$runtime/bluetooth-pending-target
+bt_device_state_dir=$runtime/bluetooth-device-state
+bt_audio_class_dir=$runtime/bluetooth-audio-class
+
+# Run by popup-toggle.sh when the bluetooth popup opens: clear stale error
+# markers from prior connect attempts so it opens with a clean slate.
+bt_popup_opened() {
+    clear_error_markers "$bt_device_state_dir"
+    kick_state bluetooth
+}
 
 # bt_is_audio MAC -> prints "audio" or "other".
 # A device's class is static, so the answer is cached per-MAC under

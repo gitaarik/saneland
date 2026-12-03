@@ -18,7 +18,7 @@
 #
 #   1. marker file        ~1ms   — no popup can be open without it
 #   2. eww active-windows ~14ms  — the authority on what is open
-#   3. cursor vs layers   ~73ms  — only worth asking once we know there IS a popup
+#   3. cursor vs layers   ~50ms  — only worth asking once we know there IS a popup
 #
 # It used to be bound only while a popup was open, which meant arming and
 # unbinding a global keybind from concurrent short-lived scripts — the source of
@@ -49,19 +49,10 @@ read -r cx cy <<< "$(hyprctl cursorpos | tr -d ',')"
 # at level 2 = "top"). If the cursor is inside any overlay surface on any
 # monitor, treat the click as "inside the popup" and skip dismiss.
 #
-# Pass the python script via -c (not via `- <<HEREDOC`) so that hyprctl's
-# JSON reaches sys.stdin via the pipe — `python3 - <<HEREDOC` would use
-# the heredoc AS the script and leave sys.stdin at EOF.
-inside=$(hyprctl layers -j | python3 -c '
-import json, sys
-cx, cy = int(sys.argv[1]), int(sys.argv[2])
-data = json.load(sys.stdin)
-for mon, info in data.items():
-    for surface in info.get("levels", {}).get("3", []):
-        x, y, w, h = surface["x"], surface["y"], surface["w"], surface["h"]
-        if x <= cx < x + w and y <= cy < y + h:
-            print("yes"); sys.exit(0)
-' "$cx" "$cy")
+inside=$(hyprctl layers -j | jq -r --argjson cx "${cx:-0}" --argjson cy "${cy:-0}" '
+    first(.[] | .levels["3"][]?
+          | select($cx >= .x and $cx < .x + .w and $cy >= .y and $cy < .y + .h))
+    | "yes"' 2>/dev/null)
 
 if [[ -n $inside ]]; then
   popup_log "click at $cx,$cy is inside a popup — keeping it open"
@@ -73,7 +64,7 @@ popup_log "click at $cx,$cy is outside"
 # Everything past the cursor test is popup-dismiss.sh's job, so the rules about
 # WHICH popups go — and how young is too young — live in one place and can be
 # tested without a mouse.
-dismiss=$HOME/.config/eww/scripts/popup-dismiss.sh
+dismiss=$scripts/popup-dismiss.sh
 if [[ -n $window ]]; then
   "$dismiss" "$window"
 else

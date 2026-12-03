@@ -94,12 +94,7 @@
 set -uo pipefail
 source "${HOME}/.local/bin/hypr-window-lib.sh"
 
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-
-if [[ ! -S $sock ]]; then
-    echo "hypr-max-on-open: Hyprland event socket not found: $sock" >&2
-    exit 1
-fi
+hypr_events_require
 
 state_dir=$HYPR_STATE_DIR          # set by hypr-window-lib.sh, which also owns
 cache_file=$state_dir/clients-cache.json   # the per-class geometry files in it
@@ -213,7 +208,7 @@ adopt_native_max() {
     # is caught however Hyprland records it — but never touch a real
     # fullscreen (mode 2).
     local client fc fe cw ch
-    client=$(hyprctl -j clients 2>/dev/null | jq -c --arg a "$addr" '.[] | select(.address == $a)')
+    client=$(hypr_client "$addr")
     [[ -n $client ]] || return 0
     fc=$(jq -r '.fullscreenClient // 0' <<<"$client")
     fe=$(jq -r '.fullscreen // 0'       <<<"$client")
@@ -390,9 +385,8 @@ refit_window() {
     local -a others=()
     local -A live=()
 
-    client=$(hyprctl -j clients 2>/dev/null \
-        | jq -c --arg a "$addr" '.[]? | select(.address == $a)' 2>/dev/null)
-    [[ -z $client || $client == null ]] && return 0
+    client=$(hypr_client "$addr")
+    [[ -n $client ]] || return 0
 
     # Floating only, and never a real fullscreen: a tiled window's size belongs
     # to the layout, which re-tiles it on the new screen anyway, and fullscreen
@@ -401,11 +395,8 @@ refit_window() {
     [[ $(jq -r '.floating'   <<<"$client") == true ]] || return 0
     [[ $(jq -r '.fullscreen' <<<"$client") == 0    ]] || return 0
 
-    w=$(jq -r '.size[0]'  <<<"$client")
-    h=$(jq -r '.size[1]'  <<<"$client")
-    x=$(jq -r '.at[0]'    <<<"$client")
-    y=$(jq -r '.at[1]'    <<<"$client")
-    mon_id=$(jq -r '.monitor' <<<"$client")
+    read -r w h x y mon_id < <(jq -r \
+        '"\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"' <<<"$client")
     [[ $mon_id =~ ^[0-9]+$ ]] || return 0   # not on a screen at all
 
     # `.monitor` is the DESTINATION already: querying clients on the event
@@ -579,8 +570,7 @@ alone_of_class() {
 is_main() {
     local class=$1 addr=$2 title=$3 count=${4:-} dialog=${5:-}
     if [[ -z $dialog && -n $addr ]]; then
-        dialog=$(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-            ".[] | select(.address == \$a) | $jq_is_dialog" 2>/dev/null)
+        dialog=$(hypr_client "$addr" | jq -r "$jq_is_dialog" 2>/dev/null)
     fi
     [[ $dialog == true ]] && return 1
     if hypr_class_is_multi "$class"; then
@@ -650,6 +640,11 @@ reanchor_axis() {
 # that simply obeys costs one extra `hyprctl clients` at 0.15s.
 geom_retry_delays=(0.15 0.35 0.7 1.2)
 
+# Print a window's current `W H`, or nothing if it has closed.
+client_size() {
+    hypr_client "$1" | jq -r '"\(.size[0]) \(.size[1])"'
+}
+
 # Apply a geometry and keep re-applying until it sticks. Returns 0 once the
 # window matches (or has closed), 1 if it never did.
 #
@@ -685,14 +680,12 @@ geom_retry_delays=(0.15 0.35 0.7 1.2)
 # commits a buffer, so a stalled client reads as having taken it.
 apply_and_settle() {
     local addr=$1 w=$2 h=$3 x=$4 y=$5 d cw ch dw dh own_w own_h reverted=0
-    read -r own_w own_h < <(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1])"')
+    read -r own_w own_h < <(client_size "$addr")
     hypr_apply_geom "$addr" "$w" "$h" "$x" "$y" || return 1
     for d in "${geom_retry_delays[@]}"; do
         sleep "$d"
-        read -r cw ch < <(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-            '.[] | select(.address == $a) | "\(.size[0]) \(.size[1])"')
-        [[ -z ${cw:-} || $cw == null ]] && return 0      # closed again already
+        read -r cw ch < <(client_size "$addr")
+        [[ -z ${cw:-} ]] && return 0                     # closed again already
         dw=$(( cw - w )); dh=$(( ch - h ))
         (( ${dw#-} <= geom_tolerance && ${dh#-} <= geom_tolerance )) && return 0
         if [[ $cw == "${own_w:-}" && $ch == "${own_h:-}" ]]; then
@@ -724,15 +717,13 @@ apply_and_settle() {
 # Sets REFUSED_W/REFUSED_H to the size it kept, for maximize_checked's log line.
 refused_main_size() {
     local addr=$1 want_w=$2 want_h=$3
-    read -r REFUSED_W REFUSED_H < <(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1])"')
-    [[ -z ${REFUSED_W:-} || $REFUSED_W == null ]] && return 1      # closed again already
+    read -r REFUSED_W REFUSED_H < <(client_size "$addr")
+    [[ -z ${REFUSED_W:-} ]] && return 1                            # closed again already
     (( REFUSED_W * 10 < want_w * 9 || REFUSED_H * 10 < want_h * 9 )) || return 1
 
     hypr_work_area_for "$addr" || return 0
-    hyprctl --batch "$(hypr_geom "$addr" "$REFUSED_W" "$REFUSED_H" \
-                        $(( WORK_X + (WORK_W - REFUSED_W) / 2 )) \
-                        $(( WORK_Y + (WORK_H - REFUSED_H) / 2 ))) ; $(hypr_chrome "$addr" normal) ; dispatch hl.dsp.window.tag({ tag = \"+dialog\", window = \"address:$addr\" })" >/dev/null
+    hypr_center "$addr" "$REFUSED_W" "$REFUSED_H" normal
+    hypr_dispatch "hl.dsp.window.tag({ tag = \"+dialog\", window = \"address:$addr\" })"
     return 0
 }
 
@@ -839,8 +830,7 @@ apply_saved_geometry() {
 # Save a window's geometry as it is right now, under its class.
 remember_current() {
     local class=$1 addr=$2 geom
-    geom=$(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr" \
-        '.[] | select(.address == $a) | "\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"')
+    geom=$(hypr_client "$addr" | jq -r '"\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"')
     [[ -n $geom ]] || return 0
     # shellcheck disable=SC2086  # five numbers, split on purpose
     hypr_save_geometry "$class" $geom
@@ -961,7 +951,7 @@ rescue_offscreen() {
     (( ny > ay + ah - reachable_h )) && ny=$(( ay + ah - reachable_h ))
 
     (( nx == x && ny == y )) && return 1
-    hyprctl dispatch "hl.dsp.window.move({ x = $nx, y = $ny, window = \"address:$addr\" })" >/dev/null
+    hypr_dispatch "hl.dsp.window.move({ x = $nx, y = $ny, window = \"address:$addr\" })"
     return 0
 }
 
@@ -1063,22 +1053,10 @@ rescue_offscreen() {
 ) &
 poller_pid=$!
 
-# Read the event stream over fd 3 instead of piping it into `while`. Bash defers
-# a signal trap until the current foreground command finishes, and a pipeline of
-# external commands never gets interrupted — so `kill <daemon>` did nothing at
-# all (it took kill -9, or killing the whole process group so that ncat got the
-# signal too and the pipeline ended on its own). Reading from a fd leaves the
-# shell blocked in the `read` BUILTIN, which a signal does interrupt. It also
-# runs the loop in this shell rather than a pipeline subshell, so there is one
-# process fewer to lose track of.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-
-# Two traps, not one on EXIT INT TERM: a signal trap that does not exit simply
-# resumes the script. `exit` here re-triggers the EXIT trap, which is the one
-# that reaps the children.
-trap 'kill $poller_pid $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+# Opened after the poller is forked, so it doesn't inherit the stream. The EXIT
+# trap is replaced with one that reaps the poller as well as ncat.
+hypr_events_open
+trap 'kill $poller_pid $HYPR_EVENTS_PID 2>/dev/null' EXIT
 
 while IFS= read -r line <&3; do
     case "$line" in
@@ -1129,8 +1107,7 @@ while IFS= read -r line <&3; do
                 # second. A browsing window is titled before it ever maps.
                 if hypr_class_is_multi "$class" && ! hypr_title_is_popup "$title"; then
                     for _ in 1 2 3 4 5 6 7 8 9 10; do
-                        title=$(hyprctl -j clients 2>/dev/null | jq -r --arg a "$addr_full" \
-                            '.[] | select(.address == $a) | .title' 2>/dev/null)
+                        title=$(hypr_client "$addr_full" | jq -r '.title' 2>/dev/null)
                         [[ -n $title ]] && break
                         sleep 0.05
                     done
@@ -1163,9 +1140,7 @@ while IFS= read -r line <&3; do
             (
                 # No address in the event; the window that changed state is the
                 # focused one (the user clicked its own maximize button).
-                aw=$(hyprctl -j activewindow 2>/dev/null)
-                addr=$(jq -r '.address // empty' <<<"$aw")
-                [[ -z $addr || $addr == null ]] && exit 0
+                addr=$(hypr_active_addr) || exit 0
 
                 # Don't fight the openwindow branch over a self-maximize-on-open.
                 # It converts one itself when it lets go of the window.
@@ -1236,18 +1211,17 @@ while IFS= read -r line <&3; do
             # the up-to-the-moment size (catches manual resizes done
             # seconds before close). The cache is only the fallback for
             # the rare race where the window's already gone.
-            client=$(hyprctl -j clients 2>/dev/null | jq -c --arg a "$addr_full" \
-                '.[]? | select(.address == $a)' 2>/dev/null)
+            client=$(hypr_client "$addr_full")
 
-            if [[ -z $client || $client == "null" ]]; then
+            if [[ -z $client ]]; then
                 [[ -f $cache_file ]] || continue
                 client=$(jq -c --arg a "$addr_full" \
                     '.[]? | select(.address == $a)' "$cache_file" 2>/dev/null)
                 [[ -z $client || $client == "null" ]] && continue
             fi
 
-            class=$(echo "$client" | jq -r '.class')
-            title=$(echo "$client" | jq -r '.title')
+            class=$(jq -r '.class' <<<"$client")
+            title=$(jq -r '.title' <<<"$client")
 
             [[ $(hypr_policy_for "$class") == never ]] && continue
 
@@ -1268,12 +1242,8 @@ while IFS= read -r line <&3; do
             is_main "$class" "$addr_full" "$title" "" \
                 "$(jq -r "$jq_is_dialog" <<<"$client")" || continue
 
-            w=$(echo "$client" | jq -r '.size[0]')
-            h=$(echo "$client" | jq -r '.size[1]')
-            x=$(echo "$client" | jq -r '.at[0]')
-            y=$(echo "$client" | jq -r '.at[1]')
-            mon_id=$(echo "$client" | jq -r '.monitor')
-
+            read -r w h x y mon_id < <(jq -r \
+                '"\(.size[0]) \(.size[1]) \(.at[0]) \(.at[1]) \(.monitor)"' <<<"$client")
             hypr_save_geometry "$class" "$w" "$h" "$x" "$y" "$mon_id"
             ;;
     esac

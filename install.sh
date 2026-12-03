@@ -156,6 +156,6 @@ Done. Next steps:
        hyprctl reload && eww reload
   7. Switch theme any time with:  theme dark   |   theme light
 
-Keybinds and window rules in config/hypr/hyprland.lua are opinionated
+Keybinds and window rules in config/hypr/lua/ are opinionated
 defaults — adapt to taste.
 NOTE

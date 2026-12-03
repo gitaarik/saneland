@@ -24,9 +24,10 @@
 # recorded in ~/.cache/hypr-window-order (append-on-open daemon).
 
 set -uo pipefail
+# shellcheck source=/dev/null
+source "$HOME/.local/bin/hypr-lib.sh"
 
-state_file=${XDG_CACHE_HOME:-$HOME/.cache}/hypr-window-order
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
+state_file=$HYPR_ORDER_FILE
 
 # Build a JSON map of (WMClass / filename) -> Icon by scanning .desktop
 # files once at script start. Resolves cases like Signal where the
@@ -62,7 +63,7 @@ build_icon_map() {
 
 icon_map_json=$(build_icon_map)
 
-if [[ ! -S $sock ]]; then
+if [[ ! -S $HYPR_EVENT_SOCK ]]; then
     echo '{"monitors":{}}'
     exit 0
 fi
@@ -70,7 +71,7 @@ fi
 emit() {
     local active clients monitors order_json
 
-    active=$(hyprctl -j activewindow 2>/dev/null | jq -r '.address // ""')
+    active=$(hypr_active_addr)
     clients=$(hyprctl -j clients 2>/dev/null) || clients='[]'
     monitors=$(hyprctl -j monitors 2>/dev/null) || monitors='[]'
 
@@ -90,6 +91,7 @@ emit() {
        --argjson monitors "$monitors" \
        --argjson order "$order_json" \
        --argjson icon_map "$icon_map_json" \
+       --argjson per "$HYPR_WS_PER_MON" \
        --arg active "$active" '
         ($clients | map({(.address): .}) | add // {}) as $by_addr
         # A minimized window sits on `special:min<tag>` (see hypr-minimize);
@@ -99,7 +101,7 @@ emit() {
         | {
             monitors: (
               ($monitors | sort_by(.id) | to_entries) | map(
-                (.key * 12) as $off
+                (.key * $per) as $off
                 | .value as $m
                 | ($m.activeWorkspace.id) as $act
                 | {
@@ -108,8 +110,8 @@ emit() {
                       offset: $off,
                       active: $act,
                       focused: $m.focused,
-                      tag_focused: ([range(1; 13)] | map(($off + .) == $act)),
-                      tag_visible: ([range(1; 13)] | map(
+                      tag_focused: ([range(1; $per + 1)] | map(($off + .) == $act)),
+                      tag_visible: ([range(1; $per + 1)] | map(
                           ($off + .) as $g | ($g == $act) or ($populated | any(. == $g)))),
                       windows: ($order | map(
                           ($by_addr[.addr] // null) as $c
@@ -139,14 +141,10 @@ emit
 
 # Listen for events that change the state.
 #
-# Read over a fd rather than piping into `while`, so the daemon can actually be
-# stopped — see the "killable event loops" note in docs/ARCHITECTURE.md. This
-# one matters most of the four: an orphaned copy keeps writing the same eww
-# variables as its replacement, and the bars flicker between two writers.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-trap 'kill $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+# The killable form (hypr_events_open) matters most here of all the listeners:
+# an orphaned copy keeps writing the same eww variables as its replacement, and
+# the bars flicker between two writers.
+hypr_events_open
 
 while IFS= read -r line <&3; do
     case "$line" in

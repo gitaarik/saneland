@@ -69,12 +69,13 @@ hyprexpo.
 ```
 config/          # → ~/.config/*  (whole-dir symlinks)
   eww/           # the bar: eww.yuck, modules/ (widgets), styles/ + per-theme SCSS, scripts/
-  hypr/          # hyprland.lua, hyprlock.conf, hypridle.conf, window-policy.conf
+  hypr/          # hyprland.lua + lua/ (its modules), hyprlock.conf, hypridle.conf, window-policy.conf
   swaync/        # notification daemon (theme-integrated)
   rofi/          # launcher — the start menu's "all apps" fallback (theme-integrated)
   gtk-3.0/ gtk-4.0/   # GTK app theming, so Firefox/dialogs follow light/dark
   saneland/      # the theme hook example + the KDE color schemes `theme` applies
 bin/             # → ~/.local/bin/*  (per-file symlinks): the daemons, hypr-* helpers, theme …
+                 #   (hypr-lib.sh / hypr-window-lib.sh are the libraries they share)
 greeter/         # → /etc/greetd  (OPTIONAL, needs root): the login screen
 local/           # your whole-file overrides, git-ignored (see docs/CUSTOMIZING.md)
 wallpapers/      # image pools dark/ dusk/ dawn/ light/ — your own, or run wallpaper-fetch
@@ -148,6 +149,10 @@ cd saneland
 also creates the default (dark) active-theme symlinks and seeds the local
 override files (see [Personalize](#personalize)) from their examples, never
 clobbering existing ones.
+
+Re-run it after a `git pull`: it is safe to repeat, and scripts are linked one
+by one, so a newly added one (or a new shared library the others source) is
+not in `~/.local/bin` until you do.
 
 Then:
 

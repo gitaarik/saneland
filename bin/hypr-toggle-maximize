@@ -10,30 +10,17 @@
 set -uo pipefail
 source "${HOME}/.local/bin/hypr-window-lib.sh"
 
-target=$(hyprctl -j activewindow | jq -r '.address // ""')
-[[ -z $target || $target = "null" ]] && exit 0
+read -r target cur_x cur_y cur_w cur_h < <(hyprctl -j activewindow \
+    | jq -r 'select(.address) | "\(.address) \(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"')
+[[ -n ${target:-} ]] || exit 0
 
-active=$(hyprctl -j activewindow)
-cur_w=$(jq -r '.size[0]' <<<"$active")
-cur_h=$(jq -r '.size[1]' <<<"$active")
-cur_x=$(jq -r '.at[0]'   <<<"$active")
-cur_y=$(jq -r '.at[1]'   <<<"$active")
-
-# Measure against the window's OWN monitor: the is_max test below compares
-# against work-area size, so resolving the focused monitor instead would make
-# mod+m on a second output compare to the wrong screen's dimensions and
-# mis-decide whether to maximize or restore.
+# Measure against the window's OWN monitor: "is it maximized" compares against
+# work-area size (hypr_fills_work_area), so resolving the focused monitor
+# instead would make mod+m on a second output compare to the wrong screen's
+# dimensions and mis-decide whether to maximize or restore.
 hypr_work_area_for "$target" || exit 1
 
-# Tolerance for "is currently maximized" check (Hyprland may report sizes
-# off by a couple px due to scale rounding / borders).
-is_max() {
-    local dw=$(( cur_w - WORK_W ))
-    local dh=$(( cur_h - WORK_H ))
-    (( ${dw#-} <= 3 && ${dh#-} <= 3 ))
-}
-
-if is_max; then
+if hypr_fills_work_area "$cur_w" "$cur_h"; then
     # Restore from saved state (if any). hypr_apply_geom restores the
     # border too (always 2 here — the saved size is sub-work-area).
     # The entry is dropped on the way — next mod+m re-saves current size.

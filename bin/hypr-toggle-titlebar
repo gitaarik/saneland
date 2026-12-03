@@ -19,8 +19,8 @@ set -uo pipefail
 source "${HOME}/.local/bin/hypr-window-lib.sh"
 
 win=$(hyprctl -j activewindow)
-addr=$(jq -r '.address' <<<"$win")
-[[ -z $addr || $addr = "null" ]] && exit 0
+addr=$(jq -r '.address // empty' <<<"$win")
+[[ -n $addr ]] || exit 0
 
 read -r x y w h < <(jq -r '"\(.at[0]) \(.at[1]) \(.size[0]) \(.size[1])"' <<<"$win")
 has_nobar=$(jq -r 'any(.tags[]; . == "nobar")' <<<"$win")

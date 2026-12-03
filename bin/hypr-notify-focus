@@ -46,16 +46,16 @@
 # WhatsDesk either way.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
 focus_window() {
     local addr=$1 ws
-    ws=$(hyprctl -j clients 2>/dev/null \
-         | jq -r --arg a "$addr" 'map(select(.address == $a))[0].workspace.name // empty')
+    ws=$(hypr_client "$addr" | jq -r '.workspace.name // empty')
     [[ -n $ws ]] || return 0                # window closed in the meantime
     if [[ $ws == special:min* ]]; then
         hypr-minimize restore "$addr"       # puts it back on its tag and focuses it
     else
-        hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null
+        hypr_focus_window "$addr"
     fi
 }
 
@@ -83,12 +83,7 @@ if [[ ${1:-} == clicked ]]; then
 fi
 
 # --- Daemon: pair a click with the urgent mark it causes --------------------
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-
-if [[ ! -S $sock ]]; then
-    echo "hypr-notify-focus: Hyprland event socket not found: $sock" >&2
-    exit 1
-fi
+hypr_events_require
 
 # How close the click and the urgent mark must be, in microseconds. The app
 # reacts within a few ms; the slack covers an app that is busy when clicked.
@@ -98,10 +93,11 @@ now_us() { echo $(( ${EPOCHREALTIME/./} )); }
 
 # Both event streams merged onto one fd, one tagged line per event: Hyprland's
 # lines as they come, and a bare ACTION per notification action invoked. Read
-# over a fd rather than piped into `while` so the daemon can be stopped — see
-# the "killable event loops" note in docs/ARCHITECTURE.md.
+# over a fd rather than piped into `while` so the daemon can be stopped — the
+# same shape as hypr_events_open, which can't be used here because it carries
+# only the one stream.
 exec 3< <(
-    ncat -U "$sock" &
+    ncat -U "$HYPR_EVENT_SOCK" &
     dbus-monitor --session \
         "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'" \
         | sed -un 's/.*member=ActionInvoked.*/ACTION/p' &

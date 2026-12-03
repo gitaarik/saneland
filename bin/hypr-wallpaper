@@ -81,15 +81,16 @@ if [[ $mode == repaint && -r "$last" ]]; then
 else
     # -maxdepth 1 so a pool stays the directory you can see: anything you tuck
     # into a subfolder of it is yours, not another rung of the ladder.
-    mapfile -t pool < <(find "$pooldir" -maxdepth 1 -type f \
-        \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
-        2>/dev/null | sort)
+    images_in() {
+        find "$1" -maxdepth 1 -type f \
+            \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
+            2>/dev/null | sort
+    }
+    mapfile -t pool < <(images_in "$pooldir")
     # A phase pool holding only dotfiles or junk would strand us with nothing;
     # fall back rather than leave the screen on whatever was there.
     if (( ${#pool[@]} == 0 )) && [[ $pooldir != "$dir" ]]; then
-        mapfile -t pool < <(find "$dir" -maxdepth 1 -type f \
-            \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
-            2>/dev/null | sort)
+        mapfile -t pool < <(images_in "$dir")
     fi
     (( ${#pool[@]} == 0 )) && exit 0
 

@@ -17,12 +17,9 @@
 # lands on it. Both key off the `special:min` prefix, as does hypr-state.sh.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
 prefix=special:min
-
-client_json() {
-    hyprctl -j clients | jq -c --arg a "$1" '.[] | select(.address == $a)'
-}
 
 focused_monitor() {
     hyprctl -j monitors | jq -r '.[] | select(.focused) | .name'
@@ -30,7 +27,7 @@ focused_monitor() {
 
 minimize() {
     local addr=$1 client ws_id ws_name mon
-    client=$(client_json "$addr")
+    client=$(hypr_client "$addr")
     [[ -z $client ]] && return 0
     ws_id=$(jq -r '.workspace.id' <<<"$client")
     ws_name=$(jq -r '.workspace.name' <<<"$client")
@@ -38,10 +35,10 @@ minimize() {
     [[ $ws_name == special:* ]] && return 0
 
     mon=$(focused_monitor)
-    hyprctl dispatch "hl.dsp.window.move({ workspace = \"${prefix}${ws_id}\", follow = false, window = \"address:${addr}\" })" >/dev/null
+    hypr_dispatch "hl.dsp.window.move({ workspace = \"${prefix}${ws_id}\", follow = false, window = \"address:${addr}\" })"
     # Hiding a screen's last window hands focus to whatever the cursor is over,
     # possibly the other screen (see hypr-keep-screen-focus) — stay here.
-    [[ $(focused_monitor) != "$mon" ]] && hyprctl dispatch "hl.dsp.focus({ monitor = \"$mon\" })" >/dev/null
+    [[ $(focused_monitor) != "$mon" ]] && hypr_focus_monitor "$mon"
     return 0
 }
 
@@ -56,7 +53,7 @@ restore() {
             | .[0].address // empty')
         [[ -z $addr ]] && return 0
     fi
-    client=$(client_json "$addr")
+    client=$(hypr_client "$addr")
     [[ -z $client ]] && return 0
     ws_name=$(jq -r '.workspace.name' <<<"$client")
     [[ $ws_name == "$prefix"* ]] || return 0
@@ -69,7 +66,7 @@ restore() {
 case ${1:-} in
     restore) restore "${2:-}" ;;
     *)
-        addr=${1:-$(hyprctl -j activewindow | jq -r '.address // empty')}
+        addr=${1:-$(hypr_active_addr)}
         [[ -n $addr ]] && minimize "$addr"
         ;;
 esac

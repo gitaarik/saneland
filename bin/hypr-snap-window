@@ -17,8 +17,7 @@ source "${HOME}/.local/bin/hypr-window-lib.sh"
 
 side=${1:?Usage: $0 left|right|top|bottom}
 
-target=$(hyprctl -j activewindow | jq -r '.address')
-[[ -z $target || $target = "null" ]] && exit 0
+target=$(hypr_active_addr) || exit 0
 
 # Quarter snap: if the previous snap on this same window was a perpendicular
 # half (within 1.5s), combine into the matching corner. Otherwise apply a

@@ -14,6 +14,8 @@ INTERVAL=30m
 # immediately and restarts the interval from there, so a manual change isn't
 # followed by an automatic one seconds later.
 
+source "${HOME}/.local/bin/hypr-lib.sh"
+
 run="${XDG_RUNTIME_DIR:-/tmp}/hypr-wallpaper-rotate"
 
 # `next` — nudge the running loop with SIGUSR1. It has to find the loop by PID
@@ -46,18 +48,13 @@ echo $$ > "$run.pid"
 # image rather than picking a new one: plugging in a screen shouldn't reshuffle
 # the one you were already looking at.
 #
-# Same socket2 + ncat pattern as eww-bars.sh --watch, in the `exec 3<` form so
-# the loop is killable (see the "killable event loops" note in
-# docs/ARCHITECTURE.md). The short sleep lets Hyprland finish bringing the
-# output up before we paint it. Runs as a background job so the timer below
-# keeps its own schedule — a hot-plug is not a rotation tick.
+# The short sleep lets Hyprland finish bringing the output up before we paint
+# it. Runs as a background job so the timer below keeps its own schedule — a
+# hot-plug is not a rotation tick; hypr_events_open's traps land in that job's
+# subshell, not here.
 watch_monitors() {
-    local sock line ncat_pid
-    sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-    exec 3< <(ncat -U "$sock" 2>/dev/null)
-    ncat_pid=$!
-    trap 'kill "$ncat_pid" 2>/dev/null' EXIT
-    trap 'exit' INT TERM
+    local line
+    hypr_events_open || return
 
     while IFS= read -r line <&3; do
         case "$line" in

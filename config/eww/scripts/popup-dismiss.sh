@@ -54,7 +54,7 @@ case ${1:-} in
 esac
 
 dismiss_one() {
-  local window=$1 pid_file net_pid_file
+  local window=$1 pid_file
 
   eww close "$window" 2>/dev/null || true
   unstamp_popup "$window"
@@ -69,12 +69,9 @@ dismiss_one() {
   # network-state.sh stops building the wifi list.
   case $window in
       network-popup)
-          rm -f "$runtime/eww-network-popup-open"
-          # Kick the script so it re-emits with networks:[] right away
-          # (instead of waiting for the next dbus event / poll tick to
-          # notice the flag is gone).
-          net_pid_file=$runtime/eww-network-state.pid
-          [[ -f $net_pid_file ]] && kill -USR1 "$(<"$net_pid_file")" 2>/dev/null
+          # shellcheck source=/dev/null
+          source "$scripts/network-lib.sh"
+          net_popup_closed
           ;;
       start-popup)
           # The "Browse apps" pop-out is a companion window of the start menu —
@@ -98,7 +95,8 @@ if (( $# )); then
   dismiss_one "$1"
 else
   mapfile -t targets < <(open_popups)
-  popup_log "dismiss all${settled_only:+ (settled only)} — open: [${targets[*]:-none}]"
+  (( settled_only )) && scope=" (settled only)" || scope=""
+  popup_log "dismiss all$scope — open: [${targets[*]:-none}]"
   for w in "${targets[@]}"; do
     [[ -n $w ]] || continue
     if (( settled_only )); then

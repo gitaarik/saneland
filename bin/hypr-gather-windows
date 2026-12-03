@@ -39,10 +39,9 @@
 # when it returns.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
-# Workspaces per screen. Must match hypr-workspace, hypr-workspace-blocks,
-# hypr-state.sh, hypr-scroll.sh and hypr-adopt-orphans.
-WS_PER_MON=12
+WS_PER_MON=$HYPR_WS_PER_MON
 
 monitors=$(hyprctl -j monitors 2>/dev/null) || exit 1
 clients=$(hyprctl -j clients 2>/dev/null) || exit 1
@@ -95,17 +94,13 @@ plan=$(jq -n \
      curname: ($monitors | map(select(.id == $cur))[0].name)}
 ')
 
-moves=$(jq -r '.moves[] | "dispatch hl.dsp.window.move({ workspace = \"\(.ws)\", follow = false, window = \"address:\(.addr)\" })"' <<<"$plan")
 show=$(jq -r '.show // empty' <<<"$plan")
 name=$(jq -r '.name' <<<"$plan")
 curname=$(jq -r '.curname // empty' <<<"$plan")
 
-[[ -n $moves ]] || exit 0   # everything is already there
-
-# One batch, so Hyprland applies the whole move as one step. `silent` keeps the
-# view still while the windows go; the view is moved deliberately below.
-batch=$(awk 'NR > 1 { printf " ; " } { printf "%s", $0 } END { print "" }' <<<"$moves")
-hyprctl --batch "$batch" >/dev/null 2>&1
+# One batch, so Hyprland applies the whole move as one step, and silently: the
+# view stays still while the windows go, and is moved deliberately below.
+jq -c '.moves' <<<"$plan" | hypr_move_silently || exit 0   # everything is already there
 
 # Show the carried-over tag on the target screen. Focusing the monitor is the
 # only way to aim a workspace switch at a screen, and it silently no-ops when
@@ -117,5 +112,5 @@ fi
 
 # Hand focus back to the window you had — it is on the target screen now.
 addr=$(jq -r '.address // empty' <<<"$active")
-[[ -n $addr ]] && hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null
+[[ -n $addr ]] && hypr_focus_window "$addr"
 exit 0

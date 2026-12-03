@@ -19,20 +19,16 @@
 set -uo pipefail
 
 ssid=${1:?missing SSID}
+source "${BASH_SOURCE[0]%/*}/network-lib.sh"
 
-state_dir="${XDG_RUNTIME_DIR:-/tmp}/network-wifi-state"
-state_pid_file="${XDG_RUNTIME_DIR:-/tmp}/eww-network-state.pid"
+state_dir=$net_wifi_state_dir
 mkdir -p "$state_dir"
 
-ssid_hash() { printf '%s' "$1" | sha1sum | cut -c1-16; }
 my_hash=$(ssid_hash "$ssid")
+marker=$state_dir/$my_hash
 
 # Clear stale state files on other networks.
-for f in "$state_dir"/*; do
-    [[ -f $f ]] || continue
-    [[ $(basename "$f") == "$my_hash" ]] && continue
-    rm -f "$f"
-done
+clear_other_markers "$state_dir" "$my_hash"
 
 # Look up SSID's current state.
 active=false
@@ -49,17 +45,16 @@ fi
 security=$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null \
     | awk -F: -v s="$ssid" '$1==s {print $2; exit}')
 
-# Decide action.
-action=""
+# Decide what to run.
 if $active; then
-    action=disconnect
-    echo disconnecting > "$state_dir/$my_hash"
+    cmd=(nmcli connection down "$ssid")
+    echo disconnecting > "$marker"
 elif $saved; then
-    action=connect_saved
-    echo connecting > "$state_dir/$my_hash"
+    cmd=(nmcli connection up "$ssid")
+    echo connecting > "$marker"
 elif [[ -z $security || $security == "--" ]]; then
-    action=connect_open
-    echo connecting > "$state_dir/$my_hash"
+    cmd=(nmcli device wifi connect "$ssid")
+    echo connecting > "$marker"
 elif [[ $security == *"802.1X"* || $security == *"EAP"* ]]; then
     notify-send -a "Network" "Enterprise wifi" \
         "Use Network Settings to configure 802.1X / EAP networks." 2>/dev/null
@@ -73,49 +68,19 @@ else
     # rofi exits non-zero on Esc; rolling that back means no spinner ever
     # appeared, which is what we want.
     [[ -z $pw ]] && exit 0
-    action="connect_new:$pw"
-    echo connecting > "$state_dir/$my_hash"
+    cmd=(nmcli device wifi connect "$ssid" password "$pw")
+    echo connecting > "$marker"
 fi
 
 # Kick the state script so the connecting indicator shows up
 # immediately (vs waiting up to 300ms for the next poll tick).
-[[ -f $state_pid_file ]] && kill -USR1 "$(<"$state_pid_file")" 2>/dev/null
+kick_state network
 
 # Run nmcli in the background — connect can take 5-15s. On success the
 # active flag flips and network-state.sh's emit clears the marker; on
 # failure we leave an "error" marker for the popup.
 (
-    case "$action" in
-        disconnect)
-            if nmcli connection down "$ssid" >/dev/null 2>&1; then
-                rm -f "$state_dir/$my_hash"
-            else
-                echo error > "$state_dir/$my_hash"
-            fi
-            ;;
-        connect_saved)
-            if nmcli connection up "$ssid" >/dev/null 2>&1; then
-                rm -f "$state_dir/$my_hash"
-            else
-                echo error > "$state_dir/$my_hash"
-            fi
-            ;;
-        connect_open)
-            if nmcli device wifi connect "$ssid" >/dev/null 2>&1; then
-                rm -f "$state_dir/$my_hash"
-            else
-                echo error > "$state_dir/$my_hash"
-            fi
-            ;;
-        connect_new:*)
-            password=${action#connect_new:}
-            if nmcli device wifi connect "$ssid" password "$password" >/dev/null 2>&1; then
-                rm -f "$state_dir/$my_hash"
-            else
-                echo error > "$state_dir/$my_hash"
-            fi
-            ;;
-    esac
-    [[ -f $state_pid_file ]] && kill -USR1 "$(<"$state_pid_file")" 2>/dev/null
+    attempt "$marker" "${cmd[@]}"
+    kick_state network
 ) &
 disown

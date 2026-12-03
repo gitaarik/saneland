@@ -55,10 +55,11 @@
 # and both compute the destination from rank, so the result is the same.
 
 set -uo pipefail
+source "${HOME}/.local/bin/hypr-lib.sh"
 
-# Workspaces per screen. Must match hypr-workspace, hypr-state.sh and
-# hypr-scroll.sh — the whole scheme is that all four agree on this number.
-WS_PER_MON=12
+# Workspaces per screen — shared with every other script in the scheme, which
+# only works because they agree.
+WS_PER_MON=$HYPR_WS_PER_MON
 
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/hypr-orphan-windows
 
@@ -145,20 +146,14 @@ plan() {
 }
 
 pass() {
-    local p moves batch
+    local p
 
     p=$(plan) || return 0
     [[ -n $p ]] || return 0
 
-    moves=$(jq -r '.moves[] | "dispatch hl.dsp.window.move({ workspace = \"\(.ws)\", follow = false, window = \"address:\(.addr)\" })"' \
-                <<<"$p" 2>/dev/null)
-
-    if [[ -n $moves ]]; then
-        # `silent` so a rescue never drags your view to another workspace.
-        batch=$(awk 'NR > 1 { printf " ; " } { printf "%s", $0 } END { print "" }' <<<"$moves")
-        hyprctl --batch "$batch" >/dev/null 2>&1
-        echo "hypr-adopt-orphans: moved $(wc -l <<<"$moves") window(s)" >&2
-    fi
+    # Silently, so a rescue never drags your view to another workspace.
+    jq -c '.moves' <<<"$p" 2>/dev/null | hypr_move_silently \
+        && echo "hypr-adopt-orphans: moved $(jq '.moves | length' <<<"$p") window(s)" >&2
 
     jq -r '.records[] | [.addr, .home, .merged, .class] | @tsv' <<<"$p" >"$CACHE" 2>/dev/null
 }
@@ -167,16 +162,7 @@ pass
 
 [[ ${1:-} == --watch ]] || exit 0
 
-sock=${XDG_RUNTIME_DIR:-/run/user/$UID}/hypr/${HYPRLAND_INSTANCE_SIGNATURE:-}/.socket2.sock
-[[ -S $sock ]] || exit 0
-
-# Read the event stream over a fd rather than piping it into `while`, so the
-# daemon can actually be stopped — see the "killable event loops" note in
-# docs/ARCHITECTURE.md.
-exec 3< <(ncat -U "$sock")
-ncat_pid=$!
-trap 'kill $ncat_pid 2>/dev/null' EXIT
-trap 'exit' INT TERM
+hypr_events_open || exit 0
 
 # `>>` is matched explicitly so monitoraddedv2 — which Hyprland emits alongside
 # every monitoradded — falls through instead of running the pass twice. The
