@@ -28,7 +28,8 @@
 #   - popup-toggle.sh's "close" branch (user re-clicks the trigger widget)
 #   - app-specific pick scripts (e.g. audio-set-default.sh)
 #   - the per-window activewindow listener (focus change to another window)
-#   - Hyprland's permanent Escape bind (--if-open) and, via
+#   - Hyprland's permanent Escape bind (--if-open; only reached when a popup
+#     is on screen, and then the Escape is swallowed) and, via
 #     popup-dismiss-if-outside.sh, its permanent mouse:272 bindrn (--settled)
 #
 # Idempotent: safe to invoke repeatedly, and safe to invoke for a window that is

@@ -39,6 +39,11 @@
 ;; keybind, which has to be a *global* Hyprland bind because eww has no key
 ;; handler of its own and these surfaces never hold the keyboard.
 ;;
+;; That Escape bind swallows the key only while a popup is on screen, so the
+;; app underneath doesn't also act on it. It recognises a popup as an eww
+;; surface on the overlay layer — so every popup must keep
+;; `:stacking "overlay"`, and nothing that isn't a popup may use it.
+;;
 ;; Both binds live in hyprland.lua and are registered ONCE for the session —
 ;; nothing arms or unbinds them. They name no window either; they dismiss
 ;; whatever is open. Arming them per-popup meant syncing global compositor

@@ -850,12 +850,36 @@ lid_sync()
 -- and menus left on screen that nothing would close. Binding once removes the
 -- shared state and the whole class with it.
 --
--- The cost is that both handlers now run on every left click and every Escape, so
--- each starts with a marker-file test that exits in about a millisecond when no
--- popup is open (see popup-lib.sh). non_consuming: the click still reaches
--- what is under the cursor, and Escape still reaches the focused window.
+-- The cost is that both handlers now run on every left click and every Escape.
+-- The click handler starts with a marker-file test that exits in about a
+-- millisecond when no popup is open (see popup-lib.sh); non_consuming, so the
+-- click still reaches what is under the cursor.
+--
+-- Escape is different: it must be SWALLOWED when it closes a popup — otherwise
+-- the browser underneath also gets it and stops a load, leaves fullscreen,
+-- closes its own dialog. So Escape is a Lua function that decides at press time
+-- and returns pass_event = true when there is nothing to close. The check reads
+-- the compositor's own layer list, not the marker file, because the marker may
+-- say "maybe" when nothing is open and that would eat a real Escape. Every eww
+-- popup is `:stacking "overlay"` and the bars are "fg", so an eww
+-- (gtk-layer-shell) surface on the overlay layer means a popup is on screen.
+-- auto_consuming: if this function ever errors, the key still goes through.
+local OVERLAY_LAYER = 3
+local function eww_popup_open()
+    for _, l in ipairs(hl.get_layers()) do
+        if l.namespace == "gtk-layer-shell" and l.layer == OVERLAY_LAYER and l.mapped then
+            return true
+        end
+    end
+    return false
+end
+
 bind(", mouse:272", exec("~/.config/eww/scripts/popup-dismiss-if-outside.sh"), { release = true, non_consuming = true })
-bind(", ESCAPE",    exec("~/.config/eww/scripts/popup-dismiss.sh --if-open"),  { non_consuming = true })
+bind(", ESCAPE", function()
+    if not eww_popup_open() then return { pass_event = true } end
+    hl.dispatch(exec("~/.config/eww/scripts/popup-dismiss.sh --if-open"))
+    return {}
+end, { auto_consuming = true })
 
 -- Apps
 bind(mod .. ", Return",       exec(v.term))
