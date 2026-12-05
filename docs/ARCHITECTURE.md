@@ -9,7 +9,7 @@ that cost real debugging time.
   modules share (paths, the `v` variables table, the tag keys, the recorded
   monitor rules) and runs them in order from **`config/hypr/lua/`**:
   `settings` → `autostart` → `rules` → `new-windows` → *(your `local.lua`)* →
-  `lid` → `binds` → `plugins`. Each module is run through `pcall`, and errors
+  `lid` → `screen-power` → `binds` → `plugins`. Each module is run through `pcall`, and errors
   are raised together at the end, so a typo in one file reaches the
   config-error banner without costing you the keybinds in another. A module
   missing from `~/.config/hypr/lua/` (a per-file overlay install that hasn't
@@ -262,6 +262,60 @@ are pointers and a closed window's address can be reissued to a new one.
 
 Run it with no arguments for a one-shot "gather my lost windows" — a pass is
 idempotent and a no-op whenever everything is already in range.
+
+## A monitor switched off at its power button
+
+Pressing the power button on an external monitor often tells the computer
+nothing. Measured on two Philips 243V7 behind a ThinkPad USB-C dock (MST): the
+connector stayed `connected`, no hotplug event, no kernel log line, the EDID
+still readable. Hyprland keeps the dark panel as a screen, with its
+workspaces, its bar and the cursor wandering onto it.
+
+The monitor itself does answer differently, over DDC/CI (the control channel
+brightness tools use, an i2c bus on the same cable): one that is on answers
+questions, one that is off doesn't. `bin/hypr-screen-power` asks every
+external monitor every 2 seconds and keeps the silent ones in a list in
+Hyprland's per-instance runtime dir; `lua/screen-power.lua` disables the
+listed outputs and gives the others their config rule back. A disabled output
+is an unplug to everything else, so the section above applies unchanged:
+windows merge into the remaining screen and go home when the monitor returns.
+
+- **"Doesn't answer" does not read as silence.** Behind the MST dock, a read
+  from a switched-off monitor returns whatever that monitor last said,
+  replayed by the dock, frozen and a few bytes out of line
+  (`00 01 00 05 00 01 67 00 …`, cut from `6e 88 02 00 d6 01 00 05 00 01 67`) —
+  all zeros only until the first successful read on that bus. The replay
+  carries a valid checksum for the frame it was cut from and says "power mode
+  1", so a parser forgiving enough to accept misaligned frames keeps a dark
+  monitor on the desktop. A replay can't follow the conversation, though: each
+  round asks for two different features (power mode `0xD6`, brightness `0x10`)
+  and the monitor is alive only if each reply is whole, aligned and names the
+  feature its question did.
+- **Asleep looks like off.** With no signal a monitor reports mode `4` for a
+  few seconds and then stops answering. A monitor being switched on is awake
+  for its first ten seconds or so, which is how one we disabled is noticed
+  coming back — but that window can be missed during suspend or idle blanking.
+  So nothing is judged while the screens are blanked, and after blanking or
+  suspend the daemon switches everything it held off back on and judges
+  afresh. A monitor that really is off is a ghost for about half a minute
+  after each wake.
+- **Four misses in a row to drop, one answer to restore, and a 20s settling
+  period** after a monitor appears, the machine wakes, or any output is
+  switched. Misses inside the settling period don't count at all: a monitor
+  coming up misses a few rounds (each can take seconds to time out), and
+  letting those wait for the period to end dropped a monitor that was on.
+  Every counted miss is logged with the bytes that were read.
+- **Never the last enabled screen.**
+- **MST outputs have no `ddc` link in sysfs.** Their i2c adapter is named
+  `DPMST` and hangs off the GPU, so the bus is matched by reading the EDID
+  over it and comparing with the connector's. It has to be one combined
+  write+read transaction (`I2C_RDWR`); separate calls return garbage.
+- **The list is re-applied on config load**, because a reload starts from the
+  config's monitor rules and would switch a dark monitor back on.
+- **Needs `udev/60-saneland-ddc.rules`** (i2c devices are root-only). Without
+  it the daemon logs that once and exits. Log:
+  `$XDG_RUNTIME_DIR/hypr-screen-power.log`; `hypr-screen-power --probe` prints
+  what each monitor answers right now.
 
 ## `hyprctl` from a stale shell
 

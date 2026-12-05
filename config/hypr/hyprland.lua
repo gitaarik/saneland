@@ -20,6 +20,7 @@
 --                       while a window maps
 --     (local.lua)       your per-machine overrides
 --     lid.lua           lid closed + external screen = laptop panel off
+--     screen-power.lua  external monitor switched off = no longer a screen
 --     binds.lua         keybinds, mouse binds, gestures
 --     plugins.lua       hyprbars and hyprexpo
 --
@@ -137,6 +138,7 @@ local function is_panel(output)
 end
 ctx.monitor_rules = {}
 ctx.held_rules = {}
+ctx.is_panel = is_panel
 ctx.set_monitor = hl.monitor
 hl.monitor = function(spec)
     ctx.monitor_rules[#ctx.monitor_rules + 1] = spec
@@ -184,6 +186,7 @@ ctx.v = {
 source("local.lua", ctx.v)
 
 module("lid")
+module("screen-power")
 module("binds")
 module("plugins")
 

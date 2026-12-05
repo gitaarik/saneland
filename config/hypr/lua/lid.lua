@@ -68,9 +68,12 @@ local function rule_for(m)
     local spec = {}
     for k, val in pairs(found or { mode = "preferred", position = "auto", scale = 1 }) do spec[k] = val end
     spec.output = m.name
+    local disabled_by_config = spec.disabled == true
     spec.disabled = false
-    return spec
+    return spec, disabled_by_config
 end
+-- Borrowed by screen-power.lua, which switches externals back on the same way.
+ctx.rule_for = rule_for
 
 -- Connectors the KERNEL reports as connected, by name, split the same way.
 --

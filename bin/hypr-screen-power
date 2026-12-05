@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""hypr-screen-power — a monitor switched off at its power button stops being a screen.
+
+THE PROBLEM. Press the power button on an external monitor and, on a lot of
+hardware, nothing tells the computer. Measured here on two Philips 243V7 behind
+a ThinkPad USB-C dock (DisplayPort MST): the connector kept reading `connected`,
+no hotplug event, nothing in the kernel log, EDID still served. So Hyprland
+keeps the dark panel as a live screen: its workspaces, its bar, windows opening
+on it, the cursor wandering onto it.
+
+WHAT DOES ANSWER DIFFERENTLY is the monitor itself, over DDC/CI — the control
+channel on the same cable that brightness tools use. One that is on answers
+questions; one that is off doesn't. That is the whole detection, though "doesn't
+answer" takes some care to recognise (see ask_power).
+
+WHAT THIS DOES WITH IT. Every couple of seconds it asks each external monitor.
+One that stops answering is written to a list, and the compositor is told to
+re-read the list (`saneland_screens_sync()`, from hypr/lua/screen-power.lua),
+which disables the output. To Hyprland and the rest of the desktop that is the
+same as unplugging it, so everything that already handles an unplug applies:
+hypr-adopt-orphans merges its windows into the screen that is left, eww-bars.sh
+closes its bar. Switch the monitor on again and it answers, comes off the list
+and is enabled with its own rule from the config.
+
+The list lives in Hyprland's per-instance runtime dir, so the config can
+re-apply it on a `hyprctl reload` (which would otherwise switch every output
+back on) and so a new session never inherits an old one's.
+
+WHEN IT HOLDS BACK.
+  * It never switches off the last enabled screen. Something has to hold the
+    session, and with every monitor dark nobody is looking anyway.
+  * A monitor is only called off after several misses in a row; one answer is
+    enough to call it on. Wrongly dropping a screen moves every window on it.
+  * No verdicts for a while after a monitor appears, after the screens come
+    back from idle blanking (DPMS) and after resume from suspend, and none at
+    all while they are blanked: a monitor that is asleep or waking up is
+    silent in exactly the way one that is off is.
+  * Coming back from blanking or suspend it also switches every output it was
+    holding off back ON and judges them afresh. See the next paragraph.
+  * A monitor whose DDC bus can't be found or opened is left alone, for good.
+
+ASLEEP LOOKS LIKE OFF. A monitor with no signal dozes off after ten or fifteen
+seconds, and asleep it no longer answers (measured: mode 1, then 4 at +16s
+without signal, then nothing). That is fine for the normal way back — a
+monitor that is switched on spends its first seconds awake, looking for a
+signal, and one answer is all it takes — but it means an output we are holding
+off can only come back through that window. Miss it (the machine was
+suspended, the screens were blanked) and the monitor would sit there on,
+asleep, and disabled for good. Hence the reset above: after any stretch where
+the window could have been missed, everything gets its signal back, and a
+monitor that really is off is simply dropped again half a minute later.
+
+SETUP. The i2c devices are root-only by default. udev/60-saneland-ddc.rules
+gives the logged-in user the display ones (see the file). Without it this
+daemon says so once and exits; nothing else depends on it.
+
+Usage:
+  hypr-screen-power            the daemon (started from hypr/lua/autostart.lua)
+  hypr-screen-power --probe    ask every external monitor once and print it
+"""
+
+import ctypes
+import fcntl
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+INTERVAL = 2.0     # seconds between rounds
+MISSES_OFF = 4     # silent rounds in a row before a monitor counts as off
+GRACE = 20.0       # seconds without verdicts after appearing / DPMS / resume
+
+I2C_SLAVE = 0x0703
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+
+
+def log(msg):
+    print(f"hypr-screen-power: {time.strftime('%T')} {msg}", file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------
+# i2c
+# --------------------------------------------------------------------------
+class I2cMsg(ctypes.Structure):
+    _fields_ = [("addr", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+                ("len", ctypes.c_uint16), ("buf", ctypes.POINTER(ctypes.c_uint8))]
+
+
+class I2cRdwr(ctypes.Structure):
+    _fields_ = [("msgs", ctypes.POINTER(I2cMsg)), ("nmsgs", ctypes.c_uint32)]
+
+
+def read_edid(bus):
+    """The first EDID block from the EEPROM at 0x50, or None.
+
+    One combined write+read transaction: over MST the kernel forwards exactly
+    that as a single remote read, and two separate calls came back as garbage.
+    """
+    try:
+        fd = os.open(f"/dev/i2c-{bus}", os.O_RDWR)
+    except OSError:
+        return None
+    try:
+        off = (ctypes.c_uint8 * 1)(0)
+        buf = (ctypes.c_uint8 * 128)()
+        msgs = (I2cMsg * 2)(
+            I2cMsg(0x50, 0, 1, off),
+            I2cMsg(0x50, I2C_M_RD, 128, buf),
+        )
+        fcntl.ioctl(fd, I2C_RDWR, I2cRdwr(msgs, 2))
+        return bytes(buf)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def vcp_get(fd, feature):
+    """Ask for one VCP feature. Returns (the 11 bytes read as hex, value or None).
+
+    The value is only given for a reply that is whole, lined up, checksummed
+    and ABOUT THE FEATURE JUST ASKED FOR — see ask_power for why that last part
+    is the one that matters.
+    """
+    msg = bytes([0x51, 0x82, 0x01, feature])
+    chk = 0x6E
+    for b in msg:
+        chk ^= b
+    os.write(fd, msg + bytes([chk]))
+    time.sleep(0.06)
+    r = os.read(fd, 11)
+    # 6e 88 02 RESULT FEATURE TYPE MAXhi MAXlo CURhi CURlo CHECKSUM
+    chk = 0x50
+    for b in r[:10]:
+        chk ^= b
+    if len(r) == 11 and r[:3] == b"\x6e\x88\x02" and r[4] == feature and r[10] == chk:
+        return r.hex(), (r[8] << 8) | r[9]
+    return r.hex(), None
+
+
+last_raw = ""  # what the last ask_power() read, for the log
+
+
+def ask_power(bus):
+    """What the monitor on this bus says about itself.
+
+    an int  its power mode: 1 on, 2-4 asleep (no signal), 5 off at the button
+    False   no live answer
+    None    the bus could not be opened at all (permissions, gone)
+
+    A LIVE answer is the hard part. A monitor that is switched off does not
+    reliably read as silence: behind an MST dock the read comes back with
+    whatever that monitor last said, replayed from the dock, frozen and a few
+    bytes out of line —
+
+        asked 0xD6, monitor on    6e 88 02 00 d6 01 00 05 00 01 67
+        asked 0x10, monitor on    6e 88 02 00 10 00 00 64 00 32 f2
+        asked either, monitor off 00 01 00 05 00 01 67 00 00 00 00   <- stale
+
+    (all zeros only until the first successful read on that bus). The stale
+    copy even carries a valid checksum for the frame it was cut from, and it
+    says "power mode 1". Taking it for an answer left a dark monitor on the
+    desktop; an earlier version that merely insisted on alignment was right
+    about this case by accident.
+
+    What a replay cannot do is follow the conversation. So two different
+    features are asked for, power mode and brightness, and a monitor is only
+    alive if each reply names the feature its question did.
+    """
+    global last_raw
+    try:
+        fd = os.open(f"/dev/i2c-{bus}", os.O_RDWR)
+    except OSError:
+        return None
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE, 0x37)
+        raw1, power = vcp_get(fd, 0xD6)
+        time.sleep(0.05)
+        raw2, bright = vcp_get(fd, 0x10)
+    except OSError as e:
+        last_raw = e.strerror
+        return False
+    finally:
+        os.close(fd)
+    last_raw = f"{raw1} / {raw2}"
+    if power is None or bright is None:
+        return False
+    return power
+
+
+def powered(answer):
+    """Is a monitor that answered like this switched on?
+
+    Asleep counts as on: a monitor reports mode 4 for a few seconds between
+    losing its signal and dozing off. 5 is "off at the power button", for
+    monitors that still answer from standby power.
+    """
+    return answer is not False and answer is not None and answer != 5
+
+
+# --------------------------------------------------------------------------
+# Which i2c bus is which monitor
+# --------------------------------------------------------------------------
+def sys_connector(name):
+    hits = glob.glob(f"/sys/class/drm/card*-{name}")
+    return hits[0] if hits else None
+
+
+def bus_number(path):
+    try:
+        return int(os.path.basename(os.path.realpath(path)).split("-")[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def find_bus(name):
+    """The i2c bus carrying this connector's DDC, or None.
+
+    A directly attached output has a `ddc` link in sysfs. An MST output (behind
+    a dock or a daisy chain) has none: its adapter is just called "DPMST" and
+    hangs off the GPU with nothing naming the connector. Those are matched by
+    content instead — the EDID read over the bus against the EDID the kernel
+    holds for the connector. Two monitors with byte-identical EDIDs (same
+    model, no serial) can't be told apart that way and are left unmanaged.
+    """
+    conn = sys_connector(name)
+    if not conn:
+        return None
+    ddc = os.path.join(conn, "ddc")
+    if os.path.exists(ddc):
+        return bus_number(ddc)
+    try:
+        with open(os.path.join(conn, "edid"), "rb") as f:
+            want = f.read(128)
+    except OSError:
+        return None
+    if len(want) < 128:
+        return None
+    found = []
+    for dev in glob.glob("/sys/bus/i2c/devices/i2c-*"):
+        try:
+            with open(os.path.join(dev, "name")) as f:
+                if f.read().strip() != "DPMST":
+                    continue
+        except OSError:
+            continue
+        bus = bus_number(dev)
+        if bus is not None and read_edid(bus) == want:
+            found.append(bus)
+    return found[0] if len(found) == 1 else None
+
+
+# --------------------------------------------------------------------------
+# Hyprland
+# --------------------------------------------------------------------------
+def is_panel(name):
+    return name.startswith(("eDP", "LVDS", "DSI"))
+
+
+def monitors():
+    try:
+        out = subprocess.run(["hyprctl", "-j", "monitors", "all"],
+                             capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def state_file():
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"),
+                        "hypr", os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""),
+                        "saneland-screens-off")
+
+
+def publish(off):
+    """Write the list and have the compositor apply it."""
+    path = state_file()
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(n + "\n" for n in sorted(off))
+    os.replace(tmp, path)
+    subprocess.run(["hyprctl", "eval", "saneland_screens_sync()"],
+                   capture_output=True, timeout=5)
+
+
+# --------------------------------------------------------------------------
+def probe():
+    mons = monitors() or []
+    for m in mons:
+        if is_panel(m["name"]):
+            continue
+        bus = find_bus(m["name"])
+        if bus is None:
+            verdict = "no DDC bus found"
+        else:
+            a = ask_power(bus)
+            verdict = ("cannot open the bus" if a is None else "off / silent" if a is False
+                       else {1: "on", 5: "off at the button"}.get(a, f"asleep (mode {a})"))
+            verdict = f"i2c-{bus}: {verdict}"
+        print(f"{m['name']} ({m['description']}), "
+              f"{'disabled' if m['disabled'] else 'enabled'}: {verdict}")
+
+
+def main():
+    if not os.path.isdir(os.path.dirname(state_file())):
+        log("no running Hyprland instance")
+        return 1
+
+    buses = {}        # connector -> (edid mtime key, bus or None)
+    judge_after = {}  # connector -> monotonic time verdicts may start
+    misses = {}       # connector -> silent rounds in a row
+    off = set()       # connectors we are holding off
+    warned = set()
+    last_wall = time.time()
+    was_blanked = False
+    publish(off)      # a fresh, empty list: nothing is held off by a past run
+
+    while True:
+        time.sleep(INTERVAL)
+        now, wall = time.monotonic(), time.time()
+        # The wall clock running ahead of the sleep means we were suspended.
+        resumed = wall - last_wall > INTERVAL + 10
+        last_wall = wall
+
+        mons = monitors()
+        if mons is None:
+            if not os.path.isdir(os.path.dirname(state_file())):
+                return 0                      # the session is gone
+            continue
+        ext = {m["name"]: m for m in mons if not is_panel(m["name"])}
+        blanked = any(not m["disabled"] and not m["dpmsStatus"] for m in mons)
+
+        for name in list(judge_after):
+            if name not in ext:               # unplugged: forget it entirely
+                for d in (judge_after, misses, buses):
+                    d.pop(name, None)
+                off.discard(name)
+        woke = resumed or (was_blanked and not blanked)
+        was_blanked = blanked
+        for name in ext:
+            if name not in judge_after or woke or blanked:
+                judge_after[name] = now + GRACE
+                misses[name] = 0
+        if blanked:
+            continue                          # every monitor is asleep by design
+        if woke and off:
+            # The window in which a held-off monitor announces itself may have
+            # passed unseen (see ASLEEP LOOKS LIKE OFF): start over.
+            log("back from blanking/suspend, switching held-off outputs back on: "
+                + " ".join(sorted(off)))
+            off = set()
+            publish(off)
+            continue
+
+        want = set(off)
+        for name, m in ext.items():
+            conn = sys_connector(name)
+            try:
+                key = os.stat(os.path.join(conn, "edid")).st_mtime_ns if conn else None
+            except OSError:
+                key = None
+            if name not in buses or buses[name][0] != key:
+                buses[name] = (key, find_bus(name))
+            bus = buses[name][1]
+            if bus is None:
+                if name not in warned:
+                    warned.add(name)
+                    log(f"{name}: no DDC bus found, leaving it alone")
+                want.discard(name)
+                continue
+            answer = ask_power(bus)
+            if answer is None:
+                log(f"cannot open /dev/i2c-{bus} — install udev/60-saneland-ddc.rules "
+                    "(see that file). Exiting.")
+                publish(set())
+                return 0
+            if powered(answer):
+                misses[name] = 0
+                want.discard(name)
+            elif now < judge_after[name]:
+                # Still settling (just appeared, just woken, just switched back
+                # on — a monitor coming up misses a few rounds, and each one
+                # can take seconds to time out). Misses from in here must not
+                # be waiting to count the moment the grace ends.
+                misses[name] = 0
+            else:
+                misses[name] = misses.get(name, 0) + 1
+                # What a miss looked like is the only evidence there will be
+                # if a monitor that was on ever gets dropped.
+                if name not in off and misses[name] <= MISSES_OFF:
+                    log(f"{name}: no answer ({misses[name]}/{MISSES_OFF}): {last_raw}")
+                if misses[name] >= MISSES_OFF:
+                    want.add(name)
+
+        # Never the last screen: if this would leave nothing enabled, the ones
+        # still on stay on.
+        enabled = {m["name"] for m in mons if not m["disabled"]}
+        if not (enabled | (off - want)) - want:
+            want -= enabled
+
+        if want != off:
+            for name in sorted(want - off):
+                log(f"{name}: stopped answering, switching the output off")
+            for name in sorted(off - want):
+                log(f"{name}: answering again, switching the output back on")
+            off = want
+            publish(off)
+            # Give a re-enabled monitor time to lock onto the signal — and its
+            # neighbours on the dock too, which blink when an output is switched.
+            for name in ext:
+                judge_after[name] = now + GRACE
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) > 1 and sys.argv[1] == "--probe":
+            probe()
+        else:
+            sys.exit(main())
+    except KeyboardInterrupt:
+        pass

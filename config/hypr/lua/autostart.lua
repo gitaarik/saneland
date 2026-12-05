@@ -54,6 +54,9 @@ hl.on("hyprland.start", function()
     hl.exec_cmd(bin .. "hypr-notify-focus")             -- clicking a notification focuses its app's window
     hl.exec_cmd(bin .. "hypr-workspace-blocks --watch") -- pin each screen's block of 12 workspaces to it, by rank (survives a cable moving to another port)
     hl.exec_cmd(bin .. "hypr-adopt-orphans --watch")    -- unplug a screen -> its windows merge into the same tag on the one that's left
+    -- a monitor switched off at its power button is dropped like an unplugged one
+    -- (asks each monitor over DDC/CI; needs udev/60-saneland-ddc.rules, exits quietly without)
+    hl.exec_cmd(bin .. 'hypr-screen-power 2>>"${XDG_RUNTIME_DIR:-/tmp}/hypr-screen-power.log"')
 end)
 -- Add your own autostarts (tray apps, etc.) in ~/.config/hypr/local.lua
 -- rather than here, so this base config stays generic. Example:

@@ -147,6 +147,10 @@ Done. Next steps:
        ./deps.sh              # or ./deps.sh --print to just see the list
   2. Add yourself to the `input` group for the Alt-Tab MRU daemon:
        sudo usermod -aG input "$USER"   # then re-login
+     Optional: let saneland notice an external monitor being switched off
+     (it then stops counting as a screen) by giving yourself DDC/CI access:
+       sudo install -m 644 udev/60-saneland-ddc.rules /etc/udev/rules.d/
+       sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=i2c-dev
   3. Set your monitors / app choices in ~/.config/hypr/local.lua
      (seeded above from local.lua.example — the base config stays generic).
   4. Drop wallpapers into wallpapers/{dark,dusk,dawn,light}/, or run

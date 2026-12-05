@@ -1,0 +1,18 @@
+# saneland — let the logged-in user talk DDC/CI to their monitors.
+#
+# bin/hypr-screen-power asks each external monitor whether it is switched on,
+# over the monitor's control channel (DDC/CI), which Linux exposes as an i2c
+# device. Those are root-only by default.
+#
+# This grants the user at the active seat (and only while they are; `uaccess`
+# is the same mechanism that hands out the sound card and the webcam) the i2c
+# buses that belong to a GRAPHICS CARD: PCI class 0x03xxxx somewhere above the
+# device. The mainboard's other i2c buses (sensors, touchpad, SMBus) are not
+# matched and stay root-only. It is the rule ddcutil ships.
+#
+# Install, once:
+#   sudo install -m 644 udev/60-saneland-ddc.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=i2c-dev
+#
+# The file name has to sort before 73-seat-late.rules, where uaccess is applied.
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", ATTRS{class}=="0x03[0-9a-f][0-9a-f][0-9a-f][0-9a-f]", TAG+="uaccess"
